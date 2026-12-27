@@ -24,6 +24,53 @@ import discord
 from config import logger, WEBHOOK_IDENTITY, WEBHOOKS_FILE, PROJECT_ROOT
 
 
+def _display_name(user) -> str:
+    """Best-effort readable name for a Discord user/webhook author."""
+    if user is None:
+        return "某人"
+    return (
+        getattr(user, "display_name", None)
+        or getattr(user, "global_name", None)
+        or getattr(user, "name", None)
+        or "某人"
+    )
+
+
+def build_quote_prefix(message, max_chars: int = 20) -> str:
+    """
+    Build the Discord markdown quote block used as a webhook-native reply
+    substitute: ``> @name first 20 chars...\\n``.
+
+    Discord incoming webhooks cannot use ``message_reference``, so the
+    output engine prepends this block to the first bubble instead. Newlines
+    are collapsed and empty content degrades to a name-only quote.
+    """
+    if message is None:
+        return ""
+    name = _display_name(getattr(message, "author", None))
+    content = (getattr(message, "content", "") or "").strip()
+    content = " ".join(content.split())
+    if not content:
+        return f"> @{name}\n"
+    snippet = content[:max_chars]
+    if len(content) > max_chars:
+        snippet += "..."
+    return f"> @{name} {snippet}\n"
+
+
+def is_own_webhook_message(message) -> bool:
+    """True when ``message`` was posted by one of our cached webhooks."""
+    webhook_id = getattr(message, "webhook_id", None)
+    if webhook_id is None:
+        return False
+    cache = _load_webhooks()
+    target = str(webhook_id)
+    for guild_cache in cache.values():
+        if isinstance(guild_cache, dict) and target in guild_cache.values():
+            return True
+    return False
+
+
 # ── Webhook cache persistence ───────────────────────────────────────
 
 def _load_webhooks() -> dict:
@@ -159,7 +206,8 @@ async def send_as(
     embed: Optional[discord.Embed] = None,
     reference: Optional[discord.Message] = None,
     files: Optional[list] = None,
-) -> None:
+    quote_message: Optional[discord.Message] = None,
+) -> Optional[discord.Message]:
     """
     Send a message AS the given character (name + avatar via webhook).
 
@@ -177,16 +225,18 @@ async def send_as(
     allowed_mentions is always muted so reply text never pings anyone by
     accident. Degrades to the bot's own identity if webhooks are unavailable.
     """
+    if quote_message is not None:
+        content = build_quote_prefix(quote_message) + content
+
     silent_mentions = discord.AllowedMentions(
         everyone=False, users=False, roles=False, replied_user=False
     )
     wh = await _get_or_create_webhook(channel, character)
     if wh is None:
         # Fallback: send as the bot itself (this path CAN quote natively).
-        await channel.send(content=content, embed=embed,
-                           reference=reference, files=files,
-                           allowed_mentions=silent_mentions)
-        return
+        return await channel.send(content=content, embed=embed,
+                                  reference=reference, files=files,
+                                  allowed_mentions=silent_mentions)
 
     kwargs = {"content": content, "wait": True,
               "allowed_mentions": silent_mentions}
@@ -195,9 +245,9 @@ async def send_as(
     if files:
         kwargs["files"] = files
     try:
-        await wh.send(**kwargs)
+        return await wh.send(**kwargs)
     except discord.HTTPException as exc:
         logger.warning("Webhook send failed: %s — falling back to bot message", exc)
-        await channel.send(content=content, embed=embed,
-                           reference=reference, files=files,
-                           allowed_mentions=silent_mentions)
+        return await channel.send(content=content, embed=embed,
+                                  reference=reference, files=files,
+                                  allowed_mentions=silent_mentions)

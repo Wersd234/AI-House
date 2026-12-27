@@ -1,4 +1,4 @@
-"""Generate placeholder avatar icons for the two girls (resource/*.png).
+"""Generate placeholder avatar icons for the three girls (resource/*.png).
 
 Run with the Pillow-capable bundled Python. Replace these icons with
 real character art later — just overwrite the same filenames.
@@ -59,3 +59,5 @@ if __name__ == "__main__":
     make_icon("qwen.png", "\U0001FAAD", (124, 91, 235), (236, 72, 153), "千问大小姐")
     # 小鲸鱼: deep blue→cyan, whale
     make_icon("deepseek.png", "\U0001F40B", (30, 64, 175), (34, 211, 238), "小鲸鱼")
+    # 清言: dark slate→coffee green, iced Americano
+    make_icon("glm.png", "\u2615", (28, 48, 44), (46, 204, 113), "清言")

@@ -5,15 +5,24 @@ __pycache__/
 .venv/
 venv/
 
-# Environment
+# Environment — real secrets are ignored, but the example file is tracked
 .env
+.env.*
+!.env.example
 
-# Runtime data (persisted state, webhook cache, settings)
-data/*.json
-data/*.tmp
+# Runtime data (state, webhook cache, history, SQLite, stickers)
+data/
+*.db
+*.sqlite
 
 # ACL repair backups (Windows file-permission recovery, local only)
 acl-recovery/
+
+# MaiBot reference checkout — read-only local reference, never shipped
+MaiBot-main/
+
+# Test/tool caches
+.pytest_cache/
 
 # Image / resource — avatars ship with the repo (delete lines if you
 # prefer hosting art outside git)

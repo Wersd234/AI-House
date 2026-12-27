@@ -10,9 +10,10 @@ Probe logic
 -----------
 1. GET <base>/v1/models (or /models) with a short timeout.
 2. Inspect the first model ID returned:
-   - contains "deepseek" → DEEPSEEK (小鲸鱼)
-   - contains "qwen"     → QWEN (千问大小姐)
-   - otherwise            → ALL_SLEEP (unknown / not mapped)
+    - contains "deepseek" → DEEPSEEK (小鲸鱼)
+    - contains "qwen"     → QWEN (千问大小姐)
+    - contains "glm"      → GLM (清言)
+    - otherwise            → ALL_SLEEP (unknown / not mapped)
 3. Connection-refused or timeout → ALL_SLEEP (全员断电休眠).
 
 The sniffer is a pure probe; it does NOT persist state. Persistence and
@@ -86,7 +87,7 @@ def set_sniffed_model(model_id: Optional[str]) -> None:
 def sniff_character() -> str:
     """
     Probe the endpoint and return the active character key:
-    'QWEN', 'DEEPSEEK', or 'ALL_SLEEP'.
+    'QWEN', 'DEEPSEEK', 'GLM', or 'ALL_SLEEP'.
 
     This is the single source of truth for "who is awake". A successful
     probe also caches the model ID (see get_sniffed_model).
@@ -106,3 +107,23 @@ def sniff_character() -> str:
 
     logger.info("Model sniffer: '%s' → ALL_SLEEP (unmapped model)", model_id)
     return "ALL_SLEEP"
+
+
+def resolve_runtime_state(
+    character: str,
+    consecutive_failures: int,
+    failures_to_sleep: int,
+) -> str:
+    """
+    Collapse the persisted character + probe failures into a runtime state.
+
+    A healthy probe keeps ``character``. A short failure streak is LOADING
+    (the host may be swapping weights); sustained failure is ALL_SLEEP.
+    The persisted state intentionally stays on the previous character while
+    loading, so the handover hook only fires once a new model is confirmed.
+    """
+    if consecutive_failures <= 0:
+        return character
+    if consecutive_failures >= failures_to_sleep:
+        return "ALL_SLEEP"
+    return "LOADING"

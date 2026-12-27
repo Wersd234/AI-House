@@ -14,6 +14,8 @@ Pure text transforms, no Discord objects — everything here is unit-testable:
 
 import re
 
+from config import REACTION_EMOJI_BY_CHARACTER
+
 # <@123> / <@!123>
 USER_MENTION_RE = re.compile(r"<@!?(\d+)>")
 # <#123>
@@ -105,6 +107,28 @@ def clean_reaction(value) -> str | None:
     if not r.startswith("<") and UNICODE_EMOJI_RE.fullmatch(r):
         return r  # plain unicode emoji (pictographs/symbols/flags only)
     return None
+
+
+POKE_INTENTS = frozenset({"poke", "拍一拍", "auto", "自动"})
+
+
+def resolve_role_reaction(character: str, value) -> str | None:
+    """
+    Resolve the LLM's reaction intent into one concrete emoji.
+
+    A concrete emoji is validated by ``clean_reaction``. The intent words
+    ``poke`` / ``拍一拍`` (or ``auto``) pick the first emoji registered for
+    the on-duty character (e.g. Qwen 🪭, DeepSeek 🐳, GLM 🦊).
+    """
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip().strip('"')
+    if not stripped:
+        return None
+    if stripped.lower() in POKE_INTENTS:
+        choices = REACTION_EMOJI_BY_CHARACTER.get(character)
+        return choices[0] if choices else None
+    return clean_reaction(stripped)
 
 
 def extract_stickers(text: str, known_tags: set) -> tuple[str, list]:

@@ -22,7 +22,7 @@ COPY src ./src
 COPY properties ./properties
 COPY resource ./resource
 
-# 3) Writable data dir (state.json / webhooks.json / server_settings.json)
+# 3) Writable data dir (state/webhooks/history/vrsuite.db/stickers)
 #    Runs as a non-root user for container safety.
 RUN mkdir -p /app/data && chown -R 1000:1000 /app
 USER 1000:1000

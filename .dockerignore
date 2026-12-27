@@ -10,6 +10,7 @@ __pycache__
 .env.*
 data
 tests
+MaiBot-main
 DESIGN.md
 Dockerfile
 docker-compose.yml

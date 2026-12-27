@@ -11,15 +11,14 @@
 #   optional:  LLM_BASE_URL  (defaults to the host's local LLM)
 #
 # ⚠️ Portainer 更新方式：勾选 **Rebuild the image**（从 git 重新构建）。
-#    不要勾 **Re-pull image** —— vrsuite:latest 是本仓库源码本地构建的镜像，
-#    不在任何镜像仓库里，Re-pull 会报 "pull access denied for vrsuite"。
+#    本 compose 故意不声明 image:，避免 Pull and redeploy 去 Docker Hub
+#    拉取本地镜像名 vrsuite；容器镜像由 build/Dockerfile 本地构建。
 
 services:
   vrsuite:
     build:
       context: .
       dockerfile: Dockerfile
-    image: vrsuite:latest
     container_name: vrsuite-bot
     restart: unless-stopped
     environment:
@@ -35,30 +34,74 @@ services:
       SNIFFER_INTERVAL_SEC: ${SNIFFER_INTERVAL_SEC:-10}
       SNIFFER_TIMEOUT_SEC: ${SNIFFER_TIMEOUT_SEC:-3}
       SNIFFER_FAILURES_TO_SLEEP: ${SNIFFER_FAILURES_TO_SLEEP:-3}
+      MODEL_KW_QWEN: ${MODEL_KW_QWEN:-qwen}
+      MODEL_KW_DEEPSEEK: ${MODEL_KW_DEEPSEEK:-deepseek}
+      MODEL_KW_GLM: ${MODEL_KW_GLM:-glm}
+      LOADING_CACHE_TTL_SEC: ${LOADING_CACHE_TTL_SEC:-30}
+      AUTO_WAKEUP_QWEN: ${AUTO_WAKEUP_QWEN:-true}
+      DEFAULT_WAKEUP_MODEL: ${DEFAULT_WAKEUP_MODEL:-}
+      WAKEUP_COOLDOWN_SEC: ${WAKEUP_COOLDOWN_SEC:-60}
+      WAKEUP_MAX_FAILURES: ${WAKEUP_MAX_FAILURES:-3}
+      HOST_USER_IDS: ${HOST_USER_IDS:-}
 
       # ── LLM-generated presence ──────────────────────────────
       LLM_PRESENCE_ENABLED: ${LLM_PRESENCE_ENABLED:-true}
       PRESENCE_MAX_TOKENS: ${PRESENCE_MAX_TOKENS:-64}
       PRESENCE_REFRESH_SEC: ${PRESENCE_REFRESH_SEC:-7200}
+      PRESENCE_MAX_CHARS: ${PRESENCE_MAX_CHARS:-24}
 
       # ── Webhook identity (placeholders — override in Portainer) ──
       WEBHOOK_NAME_QWEN: ${WEBHOOK_NAME_QWEN:-}
       WEBHOOK_AVATAR_QWEN: ${WEBHOOK_AVATAR_QWEN:-}
       WEBHOOK_NAME_DEEPSEEK: ${WEBHOOK_NAME_DEEPSEEK:-}
       WEBHOOK_AVATAR_DEEPSEEK: ${WEBHOOK_AVATAR_DEEPSEEK:-}
+      WEBHOOK_NAME_GLM: ${WEBHOOK_NAME_GLM:-}
+      WEBHOOK_AVATAR_GLM: ${WEBHOOK_AVATAR_GLM:-}
 
       # ── Static presence fallback (placeholders) ─────────────
       PRESENCE_QWEN: ${PRESENCE_QWEN:-}
       PRESENCE_DEEPSEEK: ${PRESENCE_DEEPSEEK:-}
+      PRESENCE_GLM: ${PRESENCE_GLM:-}
       PRESENCE_SLEEP: ${PRESENCE_SLEEP:-}
+      SCHEDULE_CHECK_INTERVAL_SEC: ${SCHEDULE_CHECK_INTERVAL_SEC:-60}
+      SCHEDULE_RETRY_SEC: ${SCHEDULE_RETRY_SEC:-300}
+      SCHEDULE_LANG: ${SCHEDULE_LANG:-zh}
+      MAX_SCHEDULE_TOKENS: ${MAX_SCHEDULE_TOKENS:-768}
 
       # ── Immersive fallback copy ─────────────────────────────
       SLEEP_REPLY: ${SLEEP_REPLY:-}
       LOADING_REPLY: ${LOADING_REPLY:-}
+      OOM_REPLY_QWEN: ${OOM_REPLY_QWEN:-}
+      OOM_REPLY_DEEPSEEK: ${OOM_REPLY_DEEPSEEK:-}
+      OOM_REPLY_GLM: ${OOM_REPLY_GLM:-}
+
+      # ── Phase 1: debounce / gate / typo rhythm ──────────────
+      BUFFER_DEBOUNCE_SEC: ${BUFFER_DEBOUNCE_SEC:-2.0}
+      BUFFER_MAX_WAIT_SEC: ${BUFFER_MAX_WAIT_SEC:-8.0}
+      BUFFER_MAX_MESSAGES: ${BUFFER_MAX_MESSAGES:-8}
+      BUBBLE_MIN_DELAY_SEC: ${BUBBLE_MIN_DELAY_SEC:-0.6}
+      BUBBLE_MAX_DELAY_SEC: ${BUBBLE_MAX_DELAY_SEC:-1.8}
+      MAX_BUBBLES: ${MAX_BUBBLES:-4}
+      CHAT_MODE: ${CHAT_MODE:-auto}
+      IDLE_BACKOFF_MIN_SEC: ${IDLE_BACKOFF_MIN_SEC:-15}
+      IDLE_BACKOFF_MAX_SEC: ${IDLE_BACKOFF_MAX_SEC:-300}
+      IDLE_BACKOFF_FACTOR: ${IDLE_BACKOFF_FACTOR:-2.0}
+      IDLE_BACKOFF_SILENCE_THRESHOLD: ${IDLE_BACKOFF_SILENCE_THRESHOLD:-3}
+      TYPO_RATE_DEEPSEEK: ${TYPO_RATE_DEEPSEEK:-0.02}
+      TYPO_RATE_GLM: ${TYPO_RATE_GLM:-0.015}
 
       # ── Long-term memory ────────────────────────────────────
       MEMORY_ENABLED: ${MEMORY_ENABLED:-true}
       MEMORY_EVERY_N_MESSAGES: ${MEMORY_EVERY_N_MESSAGES:-10}
+      MAX_DREAM_TOKENS: ${MAX_DREAM_TOKENS:-1024}
+      MAX_STICKER_TAG_TOKENS: ${MAX_STICKER_TAG_TOKENS:-256}
+      IDLE_DREAM_SEC: ${IDLE_DREAM_SEC:-600}
+      IDLE_DREAM_CHECK_INTERVAL_SEC: ${IDLE_DREAM_CHECK_INTERVAL_SEC:-30}
+      IDLE_DREAM_BATCH_SIZE: ${IDLE_DREAM_BATCH_SIZE:-12}
+      IDLE_DREAM_MIN_MESSAGES: ${IDLE_DREAM_MIN_MESSAGES:-4}
+      IDLE_DREAM_LOOKBACK_SEC: ${IDLE_DREAM_LOOKBACK_SEC:-3600}
+      IDLE_DREAM_MAX_BATCHES: ${IDLE_DREAM_MAX_BATCHES:-4}
+      JARGON_LEARN_ENABLED: ${JARGON_LEARN_ENABLED:-true}
 
       # ── 思维链防溢出（DeepSeek 思考系模型，见 config.py）────
       # 思考模型输出预算 = 基础值 × 倍率，封顶 CEILING
@@ -74,6 +117,7 @@ services:
 
       VISION_QWEN: ${VISION_QWEN:-true}
       VISION_DEEPSEEK: ${VISION_DEEPSEEK:-false}
+      VISION_GLM: ${VISION_GLM:-false}
       MAX_IMAGE_ATTACHMENTS: ${MAX_IMAGE_ATTACHMENTS:-2}
       FOLLOWUP_WINDOW_SEC: ${FOLLOWUP_WINDOW_SEC:-180}
       # 少女们的"手表"时区（提问时间/presence 昼夜/夜间四折梗都看它）
@@ -90,10 +134,14 @@ services:
       INTERJECT_COOLDOWN_SEC: ${INTERJECT_COOLDOWN_SEC:-120}
       REACTIONS_ENABLED: ${REACTIONS_ENABLED:-true}
       EMOJI_ROSTER_SIZE: ${EMOJI_ROSTER_SIZE:-60}
-      STICKER_AUTO_COLLECT: ${STICKER_AUTO_COLLECT:-true}
+      STEAL_STICKER_ENABLED: ${STEAL_STICKER_ENABLED:-true}
       STICKER_MAX: ${STICKER_MAX:-50}
+      STICKER_COOLDOWN_SEC: ${STICKER_COOLDOWN_SEC:-600}
+      STICKER_PENDING_BATCH_SIZE: ${STICKER_PENDING_BATCH_SIZE:-4}
+      STICKER_PHASH_MAX_DISTANCE: ${STICKER_PHASH_MAX_DISTANCE:-4}
+      STICKER_MAX_FILE_BYTES: ${STICKER_MAX_FILE_BYTES:-4194304}
 
-    # Persist runtime state (state.json / webhooks.json / settings).
+    # Persist runtime state (state/webhooks/history/vrsuite.db/stickers).
     volumes:
       - vrsuite_data:/app/data
 

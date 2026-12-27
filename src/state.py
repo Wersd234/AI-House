@@ -7,8 +7,8 @@ owns the durable state and the *state-change hooks*:
 
   - update_character(): persist the new character and return whether it
     actually changed.
-  - get_character(): return the current active character (QWEN /
-    DEEPSEEK / ALL_SLEEP).
+   - get_character(): return the current active character (QWEN /
+     DEEPSEEK / GLM / ALL_SLEEP).
   - build_change_hook(): a thin callback the client wires to update the
     Discord presence / fire a handover announcement when the character
     flips.
@@ -39,6 +39,7 @@ def _load_state() -> dict:
         "character": "ALL_SLEEP",
         "changed_at": None,
         "history": [],
+        "dormant": False,
     }
 
 
@@ -54,6 +55,19 @@ def _save_state(data: dict) -> None:
 def get_character() -> str:
     """Return the current active character key."""
     return _load_state().get("character", "ALL_SLEEP")
+
+
+def get_dormant_mode() -> bool:
+    """True while the host has locked the villa (no auto-wakeup)."""
+    return bool(_load_state().get("dormant", False))
+
+
+def set_dormant_mode(dormant: bool) -> None:
+    """Persist the host's dormant/lock-door state."""
+    state = _load_state()
+    state["dormant"] = bool(dormant)
+    _save_state(state)
+    logger.info("🔒 Dormant mode: %s", bool(dormant))
 
 
 def update_character(new_character: str) -> bool:

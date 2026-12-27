@@ -661,8 +661,10 @@ class TimezoneTest(unittest.TestCase):
 
     def test_qwen_card_knows_whales_face(self):
         from config import SYSTEM_PROMPTS
-        self.assertIn("鲸鱼尾巴", SYSTEM_PROMPTS["QWEN"]["zh"])
-        self.assertIn("whale tail", SYSTEM_PROMPTS["QWEN"]["en"])
+        # The new Qwen card names the roommate directly; appearance details
+        # still live in the new Little Whale card (properties/xiaojingyu).
+        self.assertIn("小鲸鱼", SYSTEM_PROMPTS["QWEN"]["zh"])
+        self.assertIn("Little Whale", SYSTEM_PROMPTS["QWEN"]["en"])
 
 
 class OwnerInterjectTest(unittest.TestCase):
@@ -744,7 +746,7 @@ class MemoryTest(unittest.TestCase):
 
 
 class CommandRegistrationTest(unittest.TestCase):
-    """commands.setup_commands registers all five slash commands."""
+    """commands.setup_commands registers the Phase 3 slash command set."""
 
     def test_all_commands_registered(self):
         import commands
@@ -764,7 +766,11 @@ class CommandRegistrationTest(unittest.TestCase):
         commands.setup_commands(FakeBot())
         self.assertEqual(
             set(registered),
-            {"whoishome", "inspect", "help", "setchannel", "lang"},
+            {
+                "whoishome", "inspect", "jargon", "sticker_vault",
+                "memory_peek", "dormant", "wakeup", "help",
+                "setchannel", "lang",
+            },
         )
 
 

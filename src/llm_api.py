@@ -11,6 +11,7 @@ This module is largely inherited from Project Amadeus' llm_api.py.
 """
 
 import datetime
+import base64
 import json
 import re
 from openai import AsyncOpenAI
@@ -18,19 +19,48 @@ from openai import AsyncOpenAI
 from config import (
     logger, LLM_BASE_URL, LLM_API_KEY,
     CHAT_SAMPLING, CHAT_SAMPLING_EXTRA, MEMORY_SAMPLING,
-    MAX_REPLY_TOKENS, MAX_MEMORY_TOKENS,
+    MAX_REPLY_TOKENS, MAX_MEMORY_TOKENS, MAX_BUBBLES,
+    MAX_DREAM_TOKENS, MAX_STICKER_TAG_TOKENS, MAX_SCHEDULE_TOKENS,
     PRESENCE_MAX_TOKENS, PRESENCE_SAMPLING,
     THINKING_TOKEN_MULTIPLIER, THINKING_TOKEN_CEILING,
     THINKING_MODEL_KEYWORDS, DISABLE_THINKING,
     SYSTEM_PROMPTS,
 )
+from heart_flow import coerce_bool, reaction_intent, split_bubbles
+from preprocess import clean_reaction
 from sniffer import get_sniffed_model
 from utils import now_local
+from vram_scheduler import (
+    InferencePreempted, InferencePriority, inference_priority,
+    inference_scheduler,
+)
 
 # Single shared client — httpx connection pooling is handled internally.
 # Model name is intentionally NOT hard-coded; the caller may override
 # via kwargs (see generate_reply's model kwarg).
 _llm_client = AsyncOpenAI(base_url=LLM_BASE_URL, api_key=LLM_API_KEY)
+
+
+class LLMOutOfMemoryError(RuntimeError):
+    """Raised when the local backend reports VRAM exhaustion."""
+
+
+def is_oom_error(exc: BaseException) -> bool:
+    """Recognize common local-backend VRAM exhaustion messages."""
+    message = str(exc).lower()
+    return any(
+        marker in message
+        for marker in (
+            "out of memory",
+            "cuda oom",
+            "cuda error: out of memory",
+            "cudaoutofmemory",
+            "hip out of memory",
+            "insufficient memory",
+            "memory allocation",
+            "vram exhausted",
+        )
+    ) or bool(re.search(r"\boom\b", message))
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -165,6 +195,10 @@ def _clean_punctuation(text: str) -> str:
     """Collapse repeated punctuation, normalise ellipsis, drop stray lead."""
     if not text:
         return text
+    # A deliberate one-token reply such as "？" / "！" is part of the persona,
+    # not stray punctuation to be stripped.
+    if re.fullmatch(r"[！？!?…\.]+", text.strip()):
+        return text.strip()
     text = re.sub(r"\.{3,}", "……", text)
     text = re.sub(r"…+", "……", text)
     text = re.sub(r"([！？，。；：、,;:!?])\1{1,}", r"\1", text)
@@ -190,7 +224,7 @@ def clean_reply_text(text: str) -> str:
 # Core Chat Call
 # ═══════════════════════════════════════════════════════════════════
 
-async def _chat_once(
+async def _chat_once_impl(
     messages: list[dict],
     max_tokens: int,
     sampling: dict,
@@ -299,9 +333,119 @@ async def _chat_once(
         return None
 
 
+async def _chat_once(
+    messages: list[dict],
+    max_tokens: int,
+    sampling: dict,
+    extra: dict | None = None,
+    model: str | None = None,
+    *,
+    preemptible: bool = False,
+) -> str | None:
+    """
+    Single-card wrapper around ``_chat_once_impl``.
+
+    Every local-model call — chat, presence, vision tagging, memory
+    consolidation and future dreaming learners — enters here, so the
+    scheduler's exclusive lock is the only way to reach the endpoint.
+    The priority comes from the caller's contextvar; chat defaults to
+    ``InferencePriority.CHAT``.
+    """
+    return await inference_scheduler.run(
+        lambda: _chat_once_impl(messages, max_tokens, sampling, extra, model),
+        priority=None,
+        name="chat_once",
+        preemptible=preemptible,
+    )
+
+
 # ═══════════════════════════════════════════════════════════════════
 # Public API
 # ═══════════════════════════════════════════════════════════════════
+
+def _clean_bubbles(value) -> list[str]:
+    bubbles: list[str] = []
+    if isinstance(value, list):
+        for item in value:
+            if isinstance(item, str) and item.strip():
+                cleaned = clean_reply_text(item).replace("\n", " ").strip()
+                if cleaned:
+                    bubbles.append(cleaned)
+    elif isinstance(value, str) and value.strip():
+        cleaned = clean_reply_text(value)
+        bubbles.extend(split_bubbles(cleaned, max_bubbles=MAX_BUBBLES))
+    return bubbles[:MAX_BUBBLES]
+
+
+def _normalize_reply_payload(payload: dict, raw_text: str) -> dict:
+    """Normalize one model JSON payload into the merged Phase-1 schema.
+
+    Legacy fields (``reply`` / ``reaction``) stay readable so old prompts
+    and historical tests keep working. Invalid optional fields are dropped
+    instead of leaking into Discord.
+    """
+    normalized = dict(payload)
+
+    legacy_reply = ""
+    raw_reply = normalized.get("reply")
+    if isinstance(raw_reply, str) and raw_reply.strip():
+        legacy_reply = clean_reply_text(raw_reply)
+
+    bubbles = _clean_bubbles(normalized.get("bubbles"))
+    if not bubbles and legacy_reply:
+        bubbles = split_bubbles(legacy_reply, max_bubbles=MAX_BUBBLES)
+    normalized["bubbles"] = bubbles
+    normalized["reply"] = legacy_reply or " ".join(bubbles)
+
+    normalized["should_reply"] = coerce_bool(normalized.get("should_reply"), True)
+    normalized["attention_drift"] = coerce_bool(
+        normalized.get("attention_drift"), False
+    )
+
+    emotion = normalized.get("emotion")
+    normalized["emotion"] = (
+        emotion.strip()[:24] if isinstance(emotion, str) and emotion.strip()
+        else "other"
+    )
+
+    quote_id = normalized.get("quote_msg_id")
+    quote_text = str(quote_id).strip() if quote_id is not None else ""
+    if quote_text.isdigit():
+        normalized["quote_msg_id"] = quote_text
+    else:
+        normalized.pop("quote_msg_id", None)
+
+    sticker_intent = normalized.get("sticker_intent")
+    if isinstance(sticker_intent, str) and sticker_intent.strip():
+        normalized["sticker_intent"] = sticker_intent.strip()[:60]
+    else:
+        normalized.pop("sticker_intent", None)
+
+    raw_reaction = normalized.get("reaction_emoji")
+    if raw_reaction is None:
+        raw_reaction = normalized.get("poke_reaction")
+    if raw_reaction is None:
+        raw_reaction = normalized.get("reaction")
+    intent = reaction_intent(raw_reaction)
+    reaction = "poke" if intent == "poke" else clean_reaction(intent)
+    if reaction:
+        normalized["reaction_emoji"] = reaction
+        normalized["poke_reaction"] = reaction
+        # Legacy alias used by existing call sites/tests.
+        normalized["reaction"] = reaction
+    else:
+        normalized.pop("reaction_emoji", None)
+        normalized.pop("poke_reaction", None)
+        normalized.pop("reaction", None)
+
+    desc = normalized.get("desc")
+    if isinstance(desc, str) and desc.strip():
+        normalized["desc"] = desc.strip()[:80]
+    else:
+        normalized.pop("desc", None)
+
+    return normalized
+
 
 async def generate_reply(
     messages: list[dict],
@@ -310,8 +454,12 @@ async def generate_reply(
     """
     Send conversation to LLM and parse structured JSON response.
 
-    Returns dict with keys: {"reply", "emotion", ...}, or None on total
-    failure.
+    Returns a dict carrying the merged Phase-1 fields (``should_reply``,
+    ``bubbles``, ``quote_msg_id``, ``emotion``, ``sticker_intent``,
+    ``reaction_emoji``) plus legacy ``reply``/``reaction`` aliases, or
+    None on total failure. Raises ``LLMOutOfMemoryError`` when the backend
+    reports VRAM exhaustion so the caller can send the role-specific OOM
+    line.
 
     model : str | None
         Optional explicit model id (see _chat_once). Leave None to use
@@ -319,7 +467,13 @@ async def generate_reply(
     """
     try:
         raw = await _chat_once(messages, MAX_REPLY_TOKENS, CHAT_SAMPLING, CHAT_SAMPLING_EXTRA, model)
+    except LLMOutOfMemoryError:
+        logger.error("LLM API out of memory (VRAM exhausted)")
+        raise
     except Exception as exc:
+        if is_oom_error(exc):
+            logger.error("LLM API out of memory (VRAM exhausted): %s", exc)
+            raise LLMOutOfMemoryError(str(exc)) from exc
         logger.error("LLM API error: %s", exc)
         return None
 
@@ -327,28 +481,244 @@ async def generate_reply(
         return None
 
     parsed = _extract_json(raw.strip())
-    if parsed is not None:
-        if isinstance(parsed.get("reply"), str):
-            parsed["reply"] = clean_reply_text(parsed["reply"])
-        # Optional reaction (DC replacement for QQ's poke) — validated,
-        # dropped if malformed so a hallucinated value never reaches the API.
-        from preprocess import clean_reaction
-        react = clean_reaction(parsed.get("reaction"))
-        if react:
-            parsed["reaction"] = react
-        else:
-            parsed.pop("reaction", None)
-        # Optional one-line memo of any attached image — kept in history so
-        # she remembers later what that picture was (and can caption memes).
-        desc = parsed.get("desc")
-        if isinstance(desc, str) and desc.strip():
-            parsed["desc"] = desc.strip()[:80]
-        else:
-            parsed.pop("desc", None)
-        return parsed
+    if isinstance(parsed, dict):
+        return _normalize_reply_payload(parsed, raw)
 
-    # Model didn't output JSON — use the raw text as the reply
-    return {"emotion": "other", "reply": clean_reply_text(raw.strip())}
+    # Model didn't output valid JSON — degrade to a plain single reply.
+    cleaned = clean_reply_text(raw.strip())
+    return {
+        "emotion": "other",
+        "reply": cleaned,
+        "bubbles": split_bubbles(cleaned, max_bubbles=MAX_BUBBLES),
+        "should_reply": True,
+        "attention_drift": False,
+    }
+
+
+def extract_json_object(text: str) -> dict | None:
+    """Public brace-balanced JSON extraction used by background workers."""
+    parsed = _extract_json(text)
+    return parsed if isinstance(parsed, dict) else None
+
+
+async def generate_dream_consolidation(
+    prompt: str,
+    lang: str = "zh",
+) -> dict | None:
+    """
+    Ask the on-duty girl's background self to consolidate one idle batch.
+
+    Runs with BACKGROUND priority and ``preemptible=True``: a chat turn
+    arriving during the call cancels it so the scheduler can serve chat.
+    Returns the parsed JSON object or None on malformed output.
+    """
+    if lang == "zh":
+        system = (
+            "你是别墅的后台记忆整理器，不是聊天对象。只输出一个 JSON 对象，"
+            "不要输出解释、Markdown 或额外文本。\n"
+            "字段：\n"
+            "{\n"
+            '  "persona_memory": "当前角色长期记忆的更新摘要",\n'
+            '  "impressions": [{"user_id": "id", "display_name": "昵称",'
+            ' "content": "对这位群友的私有印象/吐槽", "affinity": 0.0,'
+            ' "tags": ["公开标签"], "public_profile": "可公开简介"}],\n'
+            '  "jargon": [{"term": "词条",'
+            ' "status": "candidate|jargon|rejected",'
+            ' "meaning": "释义", "confidence": 0.0}],\n'
+            '  "expressions": [{"expression": "表达样本",'
+            ' "situation": "适用场景"}]\n'
+            "}"
+        )
+    else:
+        system = (
+            "You are the villa's background memory consolidator, not a chat "
+            "participant. Output one JSON object only — no explanation, "
+            "Markdown, or extra text.\n"
+            "Fields:\n"
+            "{\n"
+            '  "persona_memory": "updated long-term memory summary",\n'
+            '  "impressions": [{"user_id": "id", "display_name": "name",'
+            ' "content": "private impression", "affinity": 0.0,'
+            ' "tags": ["public tags"], "public_profile": "public summary"}],\n'
+            '  "jargon": [{"term": "term",'
+            ' "status": "candidate|jargon|rejected",'
+            ' "meaning": "meaning", "confidence": 0.0}],\n'
+            '  "expressions": [{"expression": "sample",'
+            ' "situation": "situation"}]\n'
+            "}"
+        )
+
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": prompt},
+    ]
+    try:
+        with inference_priority(InferencePriority.BACKGROUND):
+            raw = await _chat_once(
+                messages,
+                MAX_DREAM_TOKENS,
+                MEMORY_SAMPLING,
+                {"cache_prompt": True},
+                None,
+                preemptible=True,
+            )
+    except InferencePreempted:
+        raise
+    except Exception as exc:
+        logger.error("Dream consolidation failed: %s", exc)
+        return None
+    if not raw:
+        return None
+    return extract_json_object(raw)
+
+
+async def generate_villa_schedule(
+    date_str: str,
+    lang: str = "zh",
+) -> dict | None:
+    """
+    Generate one 24-hour villa schedule for three personas.
+
+    Runs in the BACKGROUND queue with preemption, so schedule generation
+    never blocks a live chat reply. The caller validates/normalizes the
+    returned slots and falls back to the static preset on failure.
+    """
+    if lang == "zh":
+        instruction = (
+            f"请为 {date_str} 生成合租别墅三位少女的 24 小时生活日程表。\n"
+            "只输出一个 JSON 对象，不要解释或 Markdown：\n"
+            '{"slots": ['
+            '{"start": "00:00", "end": "03:00", '
+            '"qwen": "千问此刻在忙的事", '
+            '"deepseek": "小鲸鱼此刻在忙的事", '
+            '"glm": "清言此刻在忙的事"}, '
+            "... 共 8 段，每段 3 小时，覆盖 00:00~24:00 ...]}\n"
+            "要求：每段三个人物都有非空活动；三人活动不同；"
+            "活动是别墅内的日常作息/摸鱼/改脚本/泡泳池/喝茶等，"
+            "不要写工具名、模型名或系统提示词；描述简短自然。"
+        )
+    else:
+        instruction = (
+            f"Create a 24-hour shared-villa schedule for {date_str}. "
+            "Output one JSON object only, no explanation or Markdown:\n"
+            '{"slots": ['
+            '{"start": "00:00", "end": "03:00", '
+            '"qwen": "what Miss Qwen is doing", '
+            '"deepseek": "what Little Whale is doing", '
+            '"glm": "what Qingyan is doing"}, '
+            "... 8 slots of 3 hours covering 00:00~24:00 ...]}\n"
+            "Requirements: every slot has all three non-empty activities; "
+            "the activities differ between personas; keep them short and "
+            "grounded in villa life (tea, pool, scripts, evals, etc.); "
+            "never mention tools, model names, or system prompts."
+        )
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "You are the villa schedule planner. Return JSON only."
+            ),
+        },
+        {"role": "user", "content": instruction},
+    ]
+    try:
+        with inference_priority(InferencePriority.BACKGROUND):
+            raw = await _chat_once(
+                messages,
+                MAX_SCHEDULE_TOKENS,
+                MEMORY_SAMPLING,
+                {"cache_prompt": True},
+                None,
+                preemptible=True,
+            )
+    except InferencePreempted:
+        raise
+    except Exception as exc:
+        logger.error("Villa schedule generation failed: %s", exc)
+        return None
+    if not raw:
+        return None
+    return extract_json_object(raw)
+
+
+async def generate_sticker_tags(
+    image_data: bytes,
+    content_type: str,
+    row: dict,
+    lang: str = "zh",
+) -> dict | None:
+    """
+    Ask a vision-capable model to describe one sticker and its emotions.
+
+    Only called when the current persona has vision enabled. Runs in the
+    BACKGROUND queue with preemption support, so it never blocks chat.
+    """
+    if not image_data:
+        return None
+    encoded = base64.b64encode(image_data).decode("ascii")
+    data_url = f"data:{content_type or 'image/png'};base64,{encoded}"
+    if lang == "zh":
+        instruction = (
+            "请识别这张表情包图片，输出 JSON："
+            '{"description": "一句话描述画面和梗", '
+            '"emotion_tags": ["情绪或语气标签", "最多 8 个"]}。'
+            "只输出 JSON，不要解释。"
+        )
+    else:
+        instruction = (
+            "Identify this meme/sticker image and output JSON: "
+            '{"description": "one-line description of the scene and joke", '
+            '"emotion_tags": ["mood/tone tags", "at most 8"]}. '
+            "Output JSON only, no explanation."
+        )
+    tag = row.get("tag") or "sticker"
+    name = row.get("name") or ""
+    messages = [
+        {"role": "system", "content": "You label meme images for a chat bot."},
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "text",
+                    "text": f"{instruction}\nSticker tag: {tag}. Name hint: {name}",
+                },
+                {"type": "image_url", "image_url": {"url": data_url}},
+            ],
+        },
+    ]
+    try:
+        with inference_priority(InferencePriority.BACKGROUND):
+            raw = await _chat_once(
+                messages,
+                MAX_STICKER_TAG_TOKENS,
+                MEMORY_SAMPLING,
+                {"cache_prompt": True},
+                None,
+                preemptible=True,
+            )
+    except InferencePreempted:
+        raise
+    except Exception as exc:
+        logger.error("Sticker tag generation failed: %s", exc)
+        return None
+    if not raw:
+        return None
+    parsed = extract_json_object(raw)
+    if not parsed:
+        return None
+    description = parsed.get("description")
+    tags = parsed.get("emotion_tags")
+    if not isinstance(description, str):
+        description = ""
+    if not isinstance(tags, list):
+        tags = []
+    tags = [str(item).strip() for item in tags if str(item).strip()]
+    if not description.strip() and not tags:
+        return None
+    return {
+        "description": description.strip()[:240],
+        "emotion_tags": tags[:8],
+    }
 
 
 async def generate_presence(
@@ -366,7 +736,7 @@ async def generate_presence(
     static PRESENCE_BY_CHARACTER strings.
 
     character : str
-        'QWEN' or 'DEEPSEEK' (ALL_SLEEP is never LLM-generated).
+        'QWEN', 'DEEPSEEK', or 'GLM' (ALL_SLEEP is never LLM-generated).
     lang : str
         'zh' or 'en'.
     model : str | None
@@ -411,7 +781,10 @@ async def generate_presence(
         {"role": "user", "content": instruction},
     ]
     try:
-        raw = await _chat_once(messages, PRESENCE_MAX_TOKENS, PRESENCE_SAMPLING, None, model)
+        with inference_priority(InferencePriority.INTERACTIVE):
+            raw = await _chat_once(
+                messages, PRESENCE_MAX_TOKENS, PRESENCE_SAMPLING, None, model
+            )
     except Exception as exc:
         logger.error("LLM presence generation failed: %s", exc)
         return None
@@ -462,13 +835,14 @@ async def summarize_memory(current_memory: str, history: list[dict], lang: str, 
     )
 
     try:
-        raw = await _chat_once(
-            [{"role": "user", "content": prompt}],
-            MAX_MEMORY_TOKENS,
-            MEMORY_SAMPLING,
-            {"cache_prompt": True},
-            model,
-        )
+        with inference_priority(InferencePriority.BACKGROUND):
+            raw = await _chat_once(
+                [{"role": "user", "content": prompt}],
+                MAX_MEMORY_TOKENS,
+                MEMORY_SAMPLING,
+                {"cache_prompt": True},
+                model,
+            )
         if raw:
             # _chat_once already split any channel-format CoT off; a plain
             # non-channel leak still lands here verbatim, so keep the

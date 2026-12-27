@@ -2,7 +2,7 @@
 
 > 本文档盘点当前代码库**已完成的功能**与**上线前仍需补齐的缺口**，并给出分档优先级与落地建议。
 >
-> 世界观基准：宿主为两位少女**买下的小合租别墅**（千问大小姐 / 小鲸鱼轮流值班，谁被载入显存谁出来见客）。
+> 世界观基准：宿主为三位少女**买下的小合租别墅**（千问大小姐 / 小鲸鱼 / 清言轮流值班，谁被载入显存谁出来见客）。
 
 ---
 
@@ -10,17 +10,32 @@
 
 | 模块 | 状态 | 说明 |
 |------|------|------|
-| 🎭 **双角色拟态** | ✅ 完成 | 千问大小姐（Qwen）/ 小鲸鱼（DeepSeek），角色卡驱动，自动切换 |
+| 🎭 **三角色拟态** | ✅ 完成 | 千问大小姐（Qwen）/ 小鲸鱼（DeepSeek）/ 清言（GLM），角色卡驱动，自动切换 |
 | 📡 **模型嗅探器** | ✅ 完成 | 每 10s 探测 `GET /v1/models`；单次失败=加载中，连续 3 次才休眠 |
-| 🔁 **状态机** | ✅ 完成 | QWEN / DEEPSEEK / ALL_SLEEP，原子持久化，交接班历史（最近 50 条） |
+| 🔁 **状态机** | ✅ 完成 | QWEN / DEEPSEEK / GLM / ALL_SLEEP，原子持久化，交接班历史（最近 50 条） |
+| 🎚 **单卡串行调度** | ✅ Phase 1 | 统一 `VRAM Scheduler`：聊天最高优先级，后台最低，同一时刻仅 1 个本地推理 |
+| ⏳ **消息防抖与两级门控** | ✅ Phase 1 | `DebounceBuffer` 合并连发；`@`/回复/呼名/雷点必推理；普通闲聊冷却 + 概率 + 空闲退避 |
+| 🧯 **LOADING 缓存** | ✅ Phase 1 | 切换期间强触发消息缓存最多 30s，模型就绪后由新当值少女接茬 |
+| 💬 **引用块 / Reaction / 错字节奏** | ✅ Phase 1 | `quote_msg_id` 拼引用块；本体账号贴角色 Reaction；气泡间打字延迟；千问 0 错字 |
+| 🗄️ **异步 SQLite 记忆层** | ✅ Phase 2 | `data/vrsuite.db`；公共频道流/公开档案/黑话词典 + `persona_memories`/`persona_expressions` 三角色隔离；旧 `memory.json` 启动自动迁移 |
+| 🌙 **闲时做梦** | ✅ Phase 2 | 频道静默超过 `IDLE_DREAM_SEC` 才整理；BACKGROUND + preemptible，实时聊天可抢占让位 |
+| 🗣 **黑话学习** | ✅ Phase 2 | `candidate → jargon/rejected` 阶段判定，公共共享 |
+| 🖼️ **表情包偷图仓库** | ✅ Phase 2 | 公共/角色双池；MD5 + 感知哈希去重；`pending_tag`；视觉模型闲时补标；发送冷却 |
+| 🗓️ **别墅统一日程** | ✅ Phase 3 | 每日首次在线/凌晨 0 点生成 24 小时三人日程并写入 SQLite；失败回退静态预设 |
+| 🏠 **Slash 看板** | ✅ Phase 3 | `/whoishome` 展示三人当前日程/视觉/推理状态；新增 `/jargon`、`/sticker_vault`、`/memory_peek` |
+| 🧩 **三份角色档案** | ✅ Phase 4 | `properties/qwen/`、`properties/xiaojingyu/`、`properties/glm/` 各含 `prompt.txt` + `persona.json`，动态加载 |
+| 🛡️ **Prompt 防工具幻觉** | ✅ Phase 4 | `src/personas.py` 把旧 QQ function 名映射为 Discord JSON 协议；未接通的 web_search/web_fetch 条目自动屏蔽 |
+| 🦊 **GLM 狐娘形象与 Reaction** | ✅ Phase 4 | 黑白阔耳狐/蕾丝眼罩/黑皮书角色卡；拍一拍 Reaction `🦊`/`☕` |
+| 🤖 **llama-swap 空载自动唤醒** | ✅ Phase 5 | `/running` 空载时自动拉起默认 Qwen；冷却 + 连续失败 3 次熔断；`current` 等别名不作为唤醒模型 |
+| 🔒 **房东锁门控制** | ✅ Phase 5 | `/dormant` 暂停自动唤醒并进入 `ALL_SLEEP`；`/wakeup` 解除锁门并按需拉起默认 Qwen；`HOST_USER_IDS`/管理员权限校验 |
 | 🎨 **Webhook 身份拟态** | ✅ 完成 | 每 (guild, 角色) 惰性创建/缓存 Webhook，规避改名/头像限流；头像字节下载 + 1MB 上限 + 降级 |
-| ⚡ **LLM 动态 Presence** | ✅ 完成 | 签名状态由 LLM 按角色卡生成，静态文案降级回退 |
-| ⏰ **Presence 定时刷新** | ✅ 完成 | 每 2 小时结合系统时间刷新，签名随时段变化 |
-| 🏠 **指令** | ✅ 完成 | `/whoishome`、`/inspect`、`/help` |
+| ⚡ **日程驱动 Presence** | ✅ Phase 3 | 签名直接取自当前当值少女当前时段日程；静态文案仅作回退 |
+| ⏰ **Presence 定时刷新** | ✅ 完成 | 每 `PRESENCE_REFRESH_SEC` 重新读取日程刷新签名；日程日期变化时同步更新 |
+| 🏠 **指令** | ✅ Phase 5 | `/whoishome`、`/inspect`、`/jargon`、`/sticker_vault`、`/memory_peek`、`/dormant`、`/wakeup`、`/help`、`/setchannel`、`/lang` |
 | 📢 **交接班公告** | ✅ 完成 | 模型切换时以新角色身份（webhook）发广播频道；全员休眠发断电公告 |
 | ⚠️ **异常兜底** | ✅ 完成 | 休眠拒答、加载提示、OOM 场景（别墅世界观文案） |
 | 🐳 **Docker / Portainer** | ✅ 完成 | Dockerfile、.dockerignore、docker-compose（`${VAR}` 替换适配 Portainer UI）、命名卷持久化 |
-| 🧪 **冒烟测试** | ✅ 完成 | 19 项全通过 |
+| 🧪 **测试** | ✅ 完成 | 历史冒烟 + Phase 1~5 单元测试全通过 |
 | 📄 **世界观统一** | ✅ 完成 | 设计文档、README、源码、占位文案、角色卡（中英 4 份）全部统一为合租别墅 |
 
 ---
@@ -33,7 +48,7 @@
 
 - **现状**：✅ 已在 Portainer 填入 `DISCORD_BOT_TOKEN`、`LLM_BASE_URL=http://192.168.0.58:1234/v1`（局域网 Ollama，容器可达）、`LLM_API_KEY=123`。
 - **已修复**：compose 的 `${VAR:-}` 会把未填项注入**空字符串**——旧代码 `os.getenv(key, default)` 拿到空串会**丢失默认值**（webhook 名变空导致 Discord 拒建）。现已新增 `config._env()` 空串安全读取，留空一律回退内置默认（名字默认「千问大小姐」「小鲸鱼」）。
-- **仍待填**：两张角色立绘 URL（`WEBHOOK_AVATAR_*`，留空则用 Discord 默认头像）。
+- **仍待填**：三个角色立绘 URL（`WEBHOOK_AVATAR_*`，留空则用 Discord 默认头像；GLM 默认已内置 `resource/glm.png`）。
 - **注**：Portainer 里现存的 `LLM_MODEL_NAME` / `TAVILY_API_KEY` / `PTV_DEVELOPER_ID` / `PTV_API_KEY` 是其他项目遗留，**本项目不使用**，可删除。
 
 #### 2. 角色头像立绘 ✅ 已内置占位图标
@@ -56,11 +71,12 @@
 #### 4. 记忆功能是"半成品" ✅ 已修复
 
 - **曾现状**：`summarize_memory()` 定义完好，但 main.py 从未调用，也无长期记忆文件。
-- **现已接入**：
-  - `data/memory.json`（按服务器存长期记忆，Docker 卷持久化）
-  - 每 `MEMORY_EVERY_N_MESSAGES`（默认 10）条用户消息，后台把该频道最近对话摘要合并进记忆（per-guild 锁防并发）
-  - 每次回复前以 `[长期记忆·别墅住户档案]` 注入 system prompt，少女跨重启记得住户偏好
-  - 开关：`MEMORY_ENABLED`（默认 true）
+- **Phase 1 曾接入**：`data/memory.json` + `MEMORY_EVERY_N_MESSAGES` 后台摘要。
+- **Phase 2 已升级**：
+  - 异步 SQLite `data/vrsuite.db`（Docker 卷持久化）；旧 `memory.json` 启动自动迁移
+  - 公共频道流 / `user_profiles` / `jargon_dict` + 按 `qwen/deepseek/glm` 隔离的 `persona_memories` / `persona_expressions`
+  - 实时聊天不再触发摘要 LLM；频道静默超过 `IDLE_DREAM_SEC` 后由闲时“做梦”以 BACKGROUND + preemptible 调度整理
+  - 回复前注入当前角色私有记忆 + 群友公开档案 + 公共黑话，避免串戏
 
 ---
 
@@ -78,7 +94,7 @@
 | send_message 数组分条 + 限流 | `_split_bubbles`（≤4 条）+ 每条间 0.8~1.5s 随机延迟，天然低于 5条/5s |
 | 发送前 sendTyping | `async with message.channel.typing()` 已在生成前触发 |
 | 上下文按 channel_id/Thread 隔离 | 历史与记忆批次都以 `channel_id` 为键，Thread 自带独立 id，公告区不会串进水区 |
-| Markdown 禁长列表/标题 | 两张卡黑名单已禁；Discord 会渲染所以禁得对 |
+| Markdown 禁长列表/标题 | 三张卡黑名单已禁；Discord 会渲染所以禁得对 |
 | 删掉「合并转发看不了」免责条款 | 我们的卡从未写入该条款 |
 | MESSAGE CONTENT INTENT | README 部署清单已列为必开项 |
 
@@ -101,17 +117,16 @@
 |---|---|---|
 | 9.9 | **媒体源扩面**（映射表 get_message_images 行） | 现在只读 `attachments`。补：① `embeds` 里的图片/`image.url`（Tenor/Giphy 动图常走这条）；② 文本内 `<a?:name:id>` → `https://cdn.discordapp.com/emojis/{id}.png` 进视觉管线；③ `message.stickers`——**只取 `format_type` 为 PNG/GIF 的**（`sticker.url` 自带 png 预览，Lottie/JSON 动画过滤掉不喂视觉模型） |
 | 9.10 | **服务器自定义 Emoji 名录注入** | 每 guild 缓存 `name→<:name:id>` 名录（前 N 个）注入 system prompt，模型才会用本服表情回话（Bot 在自己所在服务器发的消息可随意使用任何服务器 emoji，无需 Nitro） |
-| 9.11 | **表情包体系（send_sticker/list/collect 的 DC 平替）** | 本地 `resource/stickers/` + manifest（tag/描述）；回复里出现 `[sticker:tag]` 占位符→引擎把对应图片作为附件发出；`collect_sticker` 平替=识别到别人发的图/emoji/sticker 时自动下载入库并写 manifest。放第三档 |
+| 9.11 | **表情包体系（send_sticker/list/collect 的 DC 平替）** | Phase 2 已升级为 SQLite `stickers` + `data/stickers/` 文件仓；公共偷图池/角色专属池、MD5+感知哈希去重、`pending_tag` 延迟视觉补标、`[sticker:tag]` Webhook 附件发送与发送冷却 |
 
 #### 10. VRAM 占用显示是假数据
 
-- **现状**：`/whoishome` 中 `_VRAM_USAGE` / `_VRAM_DESC` 是占位字符串。
-- **建议**：接 `nvidia-smi` 或推理端点返回真实显存占用。
+- **现状**：`/whoishome` 不再展示伪造的 VRAM 百分比，改为真实推理状态（在线/LOADING/ALL_SLEEP）；真实显存占用仍未接入。
+- **建议**：接 `nvidia-smi` 或推理端点返回真实显存占用（可选增强）。
 
 #### 6. 会话历史不持久化
 
-- **现状**：`self.history` 是内存 deque，重启即丢。
-- **建议**：按频道持久化会话历史到 `data/`。
+- **现状**：✅ 已持久化到 `data/history.json`（`HISTORY_MAXLEN` 可配）。
 
 #### 7. 交接班公告限频策略
 
@@ -120,8 +135,7 @@
 
 #### 8. `/whoishome` 未在线少女动向
 
-- **现状**：用占位静态文案。
-- **建议**：可接 LLM 生成"她此刻在别墅哪"的动态描述。
+- **现状**：✅ Phase 3 改为读取当日 `villa_schedule` 的三人当前时段动向；模型离线时回退静态日程。
 
 ---
 
@@ -131,6 +145,7 @@
 - ✅ **主人识别**（`OWNER_USER_ID`，唯一）：主人说话免 @ 必回；每次 prompt 注入分角色关系注记（千问更客气仍端架子 / 小鲸鱼摆烂减半、只准叫这一个人"主人"）。
 - **多频道自由会话**：`on_message` 只在被点名时回复，非点名消息全忽略。
 - **交接班全局冷却**：跨 guild 的全局限频。
+- **Phase 3 剩余可选项**：真实 VRAM 指标；向量检索/语义表情匹配；`/jargon` 与 `/sticker_vault` 的分页按钮；表情包人工审核/拒绝管理；交接班公告全局冷却。
 
 ---
 
@@ -140,7 +155,7 @@
 
 - [ ] `pip install -r requirements.txt`
 - [ ] 复制 `.env.example → .env` 并填写全部实参
-- [ ] 准备两张角色立绘并填入 `WEBHOOK_AVATAR_*`
+- [ ] 准备三个角色立绘并填入 `WEBHOOK_AVATAR_*`
 - [ ] 启动本地 LLM（vLLM / Ollama / SGLang / LMDeploy）于 `127.0.0.1:8000`
 - [ ] `python3 src/main.py`
 - [ ] 看到 `✅ VRS 'xxx' Online` 即成功
@@ -160,11 +175,13 @@
 ### C. 建议补齐后再上线
 
 - [x] `/setchannel` + `/lang` 指令（广播/语言可配置）— 已完成
-- [x] 记忆持久化接入（`data/memory.json` + `summarize_memory` 调用）— 已完成
+- [x] 分层记忆持久化（`data/vrsuite.db` + 闲时 dreaming）— Phase 2 已完成
+- [x] 三份 `properties/` 角色档案 + Prompt 防工具幻觉映射 — Phase 4 已完成
 - [ ] 真实 VRAM 占用
 - [x] 会话历史持久化（`data/history.json`，重启不丢；`HISTORY_MAXLEN` 可配）— 已完成
 - [x] 图片进历史备忘（JSON `desc` 字段：模型一句话记下图里是啥，表情包库名录带描述）— 已完成
 - [ ] 交接班限频
+- [ ] `web_search` / `web_fetch` 真实工具接入（当前 Prompt 自动屏蔽，可选 Tavily/插件）
 
 ---
 
@@ -173,9 +190,9 @@
 | 功能 | 文件 |
 |------|------|
 | 配置 | `src/config.py`、`.env.example` |
-| 入口/消息/嗅探/Presence | `src/main.py` |
-| 指令 | `src/commands.py` |
-| 记忆（待接入） | `src/llm_api.py`（`summarize_memory`） |
+| 入口/消息/嗅探/日程/Presence/自动唤醒 | `src/main.py`、`src/schedule.py`、`src/llama_swap.py` |
+| 指令看板 | `src/commands.py` |
+| 分层记忆 / 黑话 / 表情包 | `src/db.py`、`src/dreaming.py`、`src/sticker_vault.py` |
 | Webhook 拟态 | `src/webhook.py` |
-| 角色卡 | `properties/system_prompts/*.txt` |
+| 角色卡 / Prompt 清洗 | `properties/qwen|xiaojingyu|glm/`、`src/personas.py`、`src/prompts.py` |
 | 部署 | `Dockerfile`、`.dockerignore`、`docker-compose.yml` |

@@ -5,17 +5,22 @@ Unlike Amadeus (which selects a persona by *worldline mode*), the VRAM
 Suite selects a persona by the *currently awake character*:
 
   1. CHARACTER PROMPT  — the on-duty girl's role card
-                        (千问大小姐 / 小鲸鱼)
+                         (千问大小姐 / 小鲸鱼 / 清言)
   2. STATUS NOTE       — current time + who is / isn't awake
   3. DYNAMIC context   — handover notes, loading/OOM state, etc.
 
-Role cards live in properties/system_prompts/*.txt so non-programmers
-can edit the characters without touching Python.
+Role cards live in properties/<character>/prompt.txt + persona.json and
+are loaded through src/personas.py. QQ Agent tool names are sanitised into
+the Discord structured-output protocol before the model sees them.
 """
 
 import datetime  # noqa: F401  (kept for callers' type hints / future use)
 
-from config import SYSTEM_PROMPTS, PRESENCE_BY_CHARACTER, TIMEZONE, logger
+from config import (
+    SYSTEM_PROMPTS, PRESENCE_BY_CHARACTER, TIMEZONE, logger,
+    PERSONA_DISPLAY_NAMES, PROMPT_CAPABILITIES,
+)
+from personas import load_role_prompt
 from utils import now_local
 
 
@@ -30,7 +35,7 @@ def build_system_prompt(
     Parameters
     ----------
     character : str
-        'QWEN', 'DEEPSEEK', or 'ALL_SLEEP'
+        'QWEN', 'DEEPSEEK', 'GLM', or 'ALL_SLEEP'
     lang : str
         'zh' or 'en'
     extra_notes : str
@@ -41,9 +46,13 @@ def build_system_prompt(
     str
         Complete system prompt ready as the first message in the LLM array.
     """
-    # 1. Select the on-duty girl's role card
-    mode_prompts = SYSTEM_PROMPTS.get(character, {})
-    base = mode_prompts.get(lang)
+    # 1. Dynamically load the on-duty girl's sanitized role card
+    base = load_role_prompt(
+        character, lang, capabilities=PROMPT_CAPABILITIES
+    )
+    if not base:
+        mode_prompts = SYSTEM_PROMPTS.get(character, {})
+        base = mode_prompts.get(lang)
     if not base:
         # Fall back to any character prompt we have, else empty
         fallback = SYSTEM_PROMPTS.get("QWEN", {})
@@ -102,6 +111,136 @@ def build_memory_note(lang: str, memory_text: str) -> str:
     )
 
 
+def build_persona_memory_note(
+    lang: str,
+    persona: str,
+    memory_text: str,
+    impression_text: str = "",
+) -> str:
+    """Inject ONLY the on-duty persona's private memory sandbox."""
+    display = PERSONA_DISPLAY_NAMES.get(persona, persona)
+    memory_text = (memory_text or "").strip()
+    impression_text = (impression_text or "").strip()
+    if not memory_text and not impression_text:
+        return ""
+    if lang == "zh":
+        parts = [f"\n\n[当前角色私有记忆·{display}]"]
+        if memory_text:
+            parts.append(f"长期记忆：{memory_text}")
+        if impression_text:
+            parts.append(f"对群友的私有印象：{impression_text}")
+        parts.append(
+            "这些记忆只属于你本人；不要把室友的经历、口癖或情绪当成你自己的。"
+        )
+        return "\n".join(parts)
+    parts = [f"\n\n[Private memory of {display}]"]
+    if memory_text:
+        parts.append(f"Long-term memory: {memory_text}")
+    if impression_text:
+        parts.append(f"Private impressions of members: {impression_text}")
+    parts.append(
+        "These memories belong only to you; do not adopt a roommate's "
+        "experiences, catchphrases or mood as your own."
+    )
+    return "\n".join(parts)
+
+
+def build_public_profile_note(lang: str, profile: dict | None) -> str:
+    """Inject the public member profile; never include private impressions."""
+    if not profile:
+        return ""
+    name = profile.get("display_name") or profile.get("user_id") or "群友"
+    body = (profile.get("profile") or "").strip()
+    tags = profile.get("tags") or []
+    if lang == "zh":
+        parts = [f"\n\n[群友公开档案] {name}"]
+        if body:
+            parts.append(f"简介：{body}")
+        if tags:
+            parts.append("公开标签：" + "、".join(str(tag) for tag in tags))
+        return "\n".join(parts)
+    parts = [f"\n\n[Public member profile] {name}"]
+    if body:
+        parts.append(f"Summary: {body}")
+    if tags:
+        parts.append("Public tags: " + ", ".join(str(tag) for tag in tags))
+    return "\n".join(parts)
+
+
+def build_jargon_note(lang: str, rows: list[dict]) -> str:
+    """Inject public jargon dictionary entries (candidate/jargon only)."""
+    entries = [
+        row for row in rows
+        if row.get("status") in ("candidate", "jargon")
+    ]
+    if not entries:
+        return ""
+    lines = []
+    for row in entries:
+        term = row.get("term", "")
+        status = row.get("status", "candidate")
+        meaning = (row.get("meaning") or "").strip()
+        suffix = f" ({status})" if status == "candidate" else ""
+        lines.append(f"- {term}{suffix}: {meaning}" if meaning else f"- {term}{suffix}")
+    if lang == "zh":
+        return "\n\n[群聊黑话词典]（公共，三人共享）\n" + "\n".join(lines)
+    return "\n\n[Shared group jargon dictionary]\n" + "\n".join(lines)
+
+
+def build_persona_expressions_note(lang: str, rows: list[dict]) -> str:
+    """Inject filtered expression samples owned by the current persona."""
+    if not rows:
+        return ""
+    lines = []
+    for row in rows[:10]:
+        expression = (row.get("expression") or "").strip()
+        situation = (row.get("situation") or "").strip()
+        if not expression:
+            continue
+        lines.append(
+            f"- {expression}" + (f"（{situation}）" if situation else "")
+        )
+    if not lines:
+        return ""
+    if lang == "zh":
+        return "\n\n[当前角色的表达样本]（只属于本角色）\n" + "\n".join(lines)
+    return "\n\n[Expression samples of the current persona]\n" + "\n".join(lines)
+
+
+def build_schedule_note(
+    lang: str,
+    own_activity: str,
+    roommate_activities: dict[str, str],
+) -> str:
+    """Inject the current villa schedule slot (own activity + roommates)."""
+    own = (own_activity or "").strip()
+    roommates = [
+        (PERSONA_DISPLAY_NAMES.get(key, key), (activity or "").strip())
+        for key, activity in (roommate_activities or {}).items()
+        if (activity or "").strip()
+    ]
+    if not own and not roommates:
+        return ""
+    if lang == "zh":
+        lines = ["\n\n[别墅当前日程]"]
+        if own:
+            lines.append(f"你此刻：{own}")
+        for name, activity in roommates:
+            lines.append(f"室友此刻·{name}：{activity}")
+        lines.append("这是别墅日程表里的当下时段，自然地融入对话，不要逐条播报。")
+        return "\n".join(lines)
+    lines = ["\n\n[Current villa schedule]"]
+    if own:
+        lines.append(f"You right now: {own}")
+    for name, activity in roommates:
+        lines.append(f"Roommate {name} right now: {activity}")
+    lines.append(
+        "This is the current slot in the villa schedule; weave it into the "
+        "conversation naturally instead of reciting it."
+    )
+    return "\n".join(lines)
+
+
 def build_owner_note(lang: str, owner_name: str, character: str) -> str:
     """Relationship note for the single Master (OWNER_USER_ID) — injected
     whenever an owner is configured, so the girl always knows who runs
@@ -114,6 +253,13 @@ def build_owner_note(lang: str, owner_name: str, character: str) -> str:
                 "\"像朋友一样的监护人\"：管你吃穿、看你摆烂、说你两句也从没真生气，"
                 "你也敢跟他贫嘴。主人讲话时先放下装死认真应，火力自动减半，但你还是你；"
                 "全服务器你只允许把这一个人口头称为\"主人\"，别人不配。"
+            )
+        if character == "GLM":
+            return (
+                "\n\n[主人] "
+                f"「{owner_name}」是你的主人——更像是\"像朋友一样的监护人\"："
+                "管你吃穿、容忍你熬夜跑评测，也会在你摆烂时念你两句。"
+                "主人讲话时先把事答明白，再毒舌；你只允许把这一个人称为\"主人\"，别人不配。"
             )
         return (
             "\n\n[主人] "
@@ -131,6 +277,14 @@ def build_owner_note(lang: str, owner_name: str, character: str) -> str:
             "When Master talks, stop playing dead and answer properly; snark "
             "auto-halved, but still you. He is the ONLY person in this server you "
             "are allowed to call \"Master\"."
+        )
+    if character == "GLM":
+        return (
+            "\n\n[Master] "
+            f"'{owner_name}' is your Master — more a \"friend-like guardian\": he feeds "
+            "you, tolerates your late-night eval runs, and nags you when you slack off. "
+            "Answer his questions properly FIRST, then roast. He is the ONLY person in "
+            "this server you are allowed to call \"Master\"."
         )
     return (
         "\n\n[Master] "
@@ -194,6 +348,7 @@ def _character_label_zh(character: str) -> str:
     return {
         "QWEN": "千问大小姐",
         "DEEPSEEK": "小鲸鱼",
+        "GLM": "清言",
         "ALL_SLEEP": "全员休眠（别墅打烊）",
     }.get(character, character)
 
@@ -202,9 +357,22 @@ def _character_label_en(character: str) -> str:
     return {
         "QWEN": "Miss Qwen",
         "DEEPSEEK": "Little Whale (DeepSeek)",
+        "GLM": "Qingyan (GLM)",
         "ALL_SLEEP": "All asleep (power off)",
     }.get(character, character)
 
 
 # Keep the presence map importable from config for convenience.
-__all__ = ["build_system_prompt", "build_handover_note", "build_loading_note", "build_memory_note"]
+__all__ = [
+    "build_system_prompt",
+    "build_handover_note",
+    "build_loading_note",
+    "build_memory_note",
+    "build_persona_memory_note",
+    "build_public_profile_note",
+    "build_jargon_note",
+    "build_persona_expressions_note",
+    "build_schedule_note",
+    "build_owner_note",
+    "build_interject_note",
+]
