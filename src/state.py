@@ -19,10 +19,10 @@ invariant enforced by the framework.
 
 import os
 import json
-import datetime
 from typing import Optional, Callable
 
 from config import logger, STATE_FILE, CHARACTER_KEYS
+from utils import now_local
 
 
 def _clean_model(model_id: Optional[str]) -> Optional[str]:
@@ -145,7 +145,7 @@ def update_character(
         state["active_model_id"] = None
         _sync_live_model(None)
     old = state.get("character", "ALL_SLEEP")
-    now = datetime.datetime.now().isoformat(timespec="seconds")
+    now = now_local().isoformat(timespec="seconds")
 
     if old == new_character:
         state.setdefault("changed_at", now)

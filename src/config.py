@@ -306,8 +306,10 @@ DISABLE_THINKING = _bool_env("DISABLE_THINKING", "false")
 # ── Timezone ───────────────────────────────────────────────────────
 # Wall-clock timezone for everything the girls "know" (prompt time
 # injection, day/night presence, 夜间四折 gag). Containers are UTC by
-# default — set this to the residents' actual timezone.
-TIMEZONE = _env("TIMEZONE", "Asia/Shanghai")
+# default — honor the system TZ first, then the legacy TIMEZONE name.
+_tz_env = _env("TZ", "")
+_legacy_tz_env = _env("TIMEZONE", "")
+TIMEZONE = _tz_env or _legacy_tz_env or "Australia/Sydney"
 
 # Any mention of these names summons whoever is on duty.
 # ── Name-call / taboo triggers (呼名必回 / 专属雷点) ───────────────

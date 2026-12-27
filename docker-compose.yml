@@ -121,10 +121,9 @@ services:
       VISION_GLM: ${VISION_GLM:-false}
       MAX_IMAGE_ATTACHMENTS: ${MAX_IMAGE_ATTACHMENTS:-2}
       FOLLOWUP_WINDOW_SEC: ${FOLLOWUP_WINDOW_SEC:-180}
-      # 少女们的"手表"时区（提问时间/presence 昼夜/夜间四折梗都看它）
-      TIMEZONE: ${TIMEZONE:-Asia/Shanghai}
-      # OS 层时钟（日志时间戳显示 +08:00；镜像无 tzdata 时自动忽略）
-      TZ: ${TIMEZONE:-Asia/Shanghai}
+      # 系统时区（IANA）：日志时间戳、提问时间、presence 昼夜、日程与夜间
+      # 四折梗都统一使用它。默认澳洲悉尼；可在 Portainer 设置 TZ 覆盖。
+      TZ: ${TZ:-Australia/Sydney}
       # 会话历史层数（存 data/history.json，重启不丢）
       HISTORY_MAXLEN: ${HISTORY_MAXLEN:-20}
       # 主人（唯一）：像朋友一样的监护人，说话免 @ 必回，prompt 注入关系注记

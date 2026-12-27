@@ -98,6 +98,7 @@ from llm_api import (
     LLMModelNotFoundError, LLMTimeoutError, LLMOutOfMemoryError,
     generate_reply, is_model_route_not_found,
 )
+from personas import log_role_prompt_source
 from webhook import is_own_webhook_message, send_as
 from commands import setup_commands
 
@@ -545,6 +546,8 @@ class VrSuiteBot(discord.Client):
             "当前当值: %s (model=%s)",
             character, model_id or "-",
         )
+        if character in ("QWEN", "DEEPSEEK", "GLM"):
+            log_role_prompt_source(character, "zh")
 
     async def _apply_character_transition(
         self, new_char: str, model_id: str | None = None,

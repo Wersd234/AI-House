@@ -645,19 +645,29 @@ class AmbientFeedTest(unittest.TestCase):
 
 
 class TimezoneTest(unittest.TestCase):
-    """手表校准：注入时间必须走 TIMEZONE，不再是容器 UTC。"""
+    """手表校准：注入时间必须走系统 TZ / TIMEZONE，不再是容器 UTC。"""
 
-    def test_now_local_is_beijing_offset(self):
+    def test_now_local_matches_configured_timezone(self):
+        import datetime
+        from zoneinfo import ZoneInfo
+        import config
         import utils
         now = utils.now_local()
         self.assertIsNotNone(now.tzinfo)
-        self.assertEqual(now.utcoffset().total_seconds(), 8 * 3600)
+        expected = datetime.datetime.now(ZoneInfo(config.TIMEZONE))
+        self.assertEqual(now.utcoffset(), expected.utcoffset())
 
     def test_status_note_carries_timezone_label(self):
+        import config
+        import utils
         from prompts import build_system_prompt
+        now = utils.now_local()
+        delta = now.utcoffset()
+        offset = int(delta.total_seconds() // 3600) if delta else 0
+        label = f"UTC{'+' if offset >= 0 else '-'}{abs(offset)}"
         p = build_system_prompt("QWEN", "zh")
-        self.assertIn("Asia/Shanghai", p)
-        self.assertIn("UTC+8", p)
+        self.assertIn(config.TIMEZONE, p)
+        self.assertIn(label, p)
 
     def test_qwen_card_knows_whales_face(self):
         from config import SYSTEM_PROMPTS

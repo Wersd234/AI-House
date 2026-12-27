@@ -75,8 +75,8 @@ def _read_file(path: str) -> str:
         return ""
 
 
-def load_raw_role_prompt(character: str, lang: str = "zh") -> str:
-    """Read prompt.txt (zh) or prompt_en.txt/legacy English card."""
+def _role_prompt_candidates(character: str, lang: str = "zh") -> list[str]:
+    """Return candidate role-card paths in load order."""
     role_dir = os.path.join(
         PROPERTIES_DIR, ROLE_DIR_BY_CHARACTER.get(character, "")
     )
@@ -84,23 +84,62 @@ def load_raw_role_prompt(character: str, lang: str = "zh") -> str:
         primary = os.path.join(role_dir, "prompt.txt")
     else:
         primary = os.path.join(role_dir, "prompt_en.txt")
-    text = _read_file(primary)
-    if text:
-        return text
+    candidates = [primary]
 
     legacy_file = LEGACY_PROMPT_FILES.get(character, {}).get(lang)
     if legacy_file:
-        text = _read_file(os.path.join(LEGACY_PROMPTS_DIR, legacy_file))
-        if text:
-            return text
+        candidates.append(
+            os.path.join(LEGACY_PROMPTS_DIR, legacy_file)
+        )
 
     # Last-resort: the Chinese prompt.txt for an English request.
     if lang != "zh":
-        text = _read_file(os.path.join(role_dir, "prompt.txt"))
+        candidates.append(os.path.join(role_dir, "prompt.txt"))
+    return candidates
+
+
+def resolve_role_prompt_path(character: str, lang: str = "zh") -> str:
+    """Return the prompt file actually used for this character/language."""
+    candidates = _role_prompt_candidates(character, lang)
+    for candidate in candidates:
+        if os.path.isfile(candidate):
+            return candidate
+    return candidates[0]
+
+
+def load_raw_role_prompt(character: str, lang: str = "zh") -> str:
+    """Read prompt.txt (zh) or prompt_en.txt/legacy English card."""
+    for candidate in _role_prompt_candidates(character, lang):
+        text = _read_file(candidate)
         if text:
             return text
     logger.warning("No role prompt found for %s/%s", character, lang)
     return ""
+
+
+def role_prompt_source(
+    character: str, lang: str = "zh",
+) -> tuple[str, int]:
+    """Return (absolute prompt path, raw character count) for one role card."""
+    path = resolve_role_prompt_path(character, lang)
+    return path, len(_read_file(path))
+
+
+def log_role_prompt_source(
+    character: str, lang: str = "zh",
+) -> tuple[str, int]:
+    """Log the actual role-card file path and raw character count."""
+    path, chars = role_prompt_source(character, lang)
+    try:
+        rel = os.path.relpath(path, PROJECT_ROOT)
+    except ValueError:
+        rel = path
+    rel = rel.replace(os.sep, "/")
+    logger.info(
+        "Loaded persona from %s (%d chars) [%s/%s]",
+        rel, chars, character, lang,
+    )
+    return rel, chars
 
 
 def load_role_persona(character: str) -> dict:

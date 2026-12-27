@@ -65,11 +65,12 @@ def build_system_prompt(
     now = now_local()
     time_str = now.strftime("%Y-%m-%d %H:%M")
     weekday = now.strftime("%A")
+    zone_name = getattr(now.tzinfo, "key", None) or TIMEZONE
     if now.utcoffset() is not None:
         _ofs = int(now.utcoffset().total_seconds() // 3600)
-        tz_label = f"（{TIMEZONE}, UTC{'+' if _ofs >= 0 else '-'}{abs(_ofs)}）"
+        tz_label = f"（{zone_name}, UTC{'+' if _ofs >= 0 else '-'}{abs(_ofs)}）"
     else:
-        tz_label = f"（{TIMEZONE}）"
+        tz_label = f"（{zone_name}）"
 
     if lang == "zh":
         status_note = (
