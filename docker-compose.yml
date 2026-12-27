@@ -71,6 +71,7 @@ services:
       # ── Immersive fallback copy ─────────────────────────────
       SLEEP_REPLY: ${SLEEP_REPLY:-}
       LOADING_REPLY: ${LOADING_REPLY:-}
+      LLM_ERROR_REPLY: ${LLM_ERROR_REPLY:-}
       OOM_REPLY_QWEN: ${OOM_REPLY_QWEN:-}
       OOM_REPLY_DEEPSEEK: ${OOM_REPLY_DEEPSEEK:-}
       OOM_REPLY_GLM: ${OOM_REPLY_GLM:-}

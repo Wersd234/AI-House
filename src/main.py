@@ -49,7 +49,7 @@ from config import (
     VISION_CAPABILITY, IMAGE_INLINE_MAX_BYTES, MAX_IMAGE_ATTACHMENTS,
     EMOJI_ROSTER_SIZE, STEAL_STICKER_ENABLED, STICKER_MAX_FILE_BYTES,
     REACTIONS_ENABLED,
-    SLEEP_REPLY, LOADING_REPLY, OOM_REPLY_BY_CHARACTER,
+    SLEEP_REPLY, LOADING_REPLY, LLM_ERROR_REPLY, OOM_REPLY_BY_CHARACTER,
     BUFFER_DEBOUNCE_SEC, BUFFER_MAX_WAIT_SEC, BUFFER_MAX_MESSAGES,
     LOADING_CACHE_TTL_SEC, BUBBLE_MIN_DELAY_SEC, BUBBLE_MAX_DELAY_SEC,
     MAX_BUBBLES, TYPO_RATE_BY_CHARACTER,
@@ -78,12 +78,15 @@ from utils import (
 )
 from state import (
     get_change_history, get_character, get_dormant_mode,
-    set_dormant_mode, update_character,
+    set_active_model_id, set_dormant_mode, update_character,
 )
 from llama_swap import (
     AutoWakeupController, WakeupDecision, probe_running,
 )
-from sniffer import resolve_runtime_state, sniff_character
+from sniffer import (
+    get_active_model_id, get_sniffed_model,
+    resolve_runtime_state, sniff_character,
+)
 from prompts import (
     build_system_prompt, build_handover_note,
     build_memory_note, build_owner_note, build_interject_note,
@@ -92,7 +95,8 @@ from prompts import (
     build_schedule_note,
 )
 from llm_api import (
-    LLMOutOfMemoryError, generate_reply,
+    LLMModelNotFoundError, LLMTimeoutError, LLMOutOfMemoryError,
+    generate_reply, is_model_route_not_found,
 )
 from webhook import is_own_webhook_message, send_as
 from commands import setup_commands
@@ -308,6 +312,8 @@ class VrSuiteBot(discord.Client):
 
         # Sniffer failure counter — consecutive failures before sleep
         self._sniff_failures: int = 0
+        # Last character/model pair written to the startup/switch log.
+        self._logged_model_id: tuple[str, str | None] | None = None
 
         # Guard: only announce a handover once per distinct change
         self._handover_announced: tuple[str, str] | None = None  # (from, to)
@@ -374,9 +380,11 @@ class VrSuiteBot(discord.Client):
             logger.warning("Startup sniff failed: %s", exc)
 
         char = get_character()
+        model_id = get_active_model_id()
+        self._log_current_model(char, model_id)
         logger.info(
-            "✅ VRS '%s' Online | 当前当值: %s",
-            self.user.name, char,
+            "✅ VRS '%s' Online | 当前当值: %s (model=%s)",
+            self.user.name, char, model_id or "-",
         )
         await self._apply_presence(char)
         # Guild-scoped command sync = instant propagation
@@ -524,14 +532,38 @@ class VrSuiteBot(discord.Client):
 
     # ── Model Sniffer Loop (心跳嗅探器) ─────────────────────────
 
-    async def _apply_character_transition(self, new_char: str) -> None:
+    def _log_current_model(
+        self, character: str, model_id: str | None = None,
+    ) -> None:
+        """Log the exact model route only when character/model changes."""
+        model_id = model_id or get_active_model_id()
+        key = (character, model_id)
+        if getattr(self, "_logged_model_id", None) == key:
+            return
+        self._logged_model_id = key
+        logger.info(
+            "当前当值: %s (model=%s)",
+            character, model_id or "-",
+        )
+
+    async def _apply_character_transition(
+        self, new_char: str, model_id: str | None = None,
+    ) -> None:
         """Update state/presence/handover and deliver cached triggers."""
         old_char = get_character()
+        if model_id is None and new_char != "ALL_SLEEP":
+            model_id = get_active_model_id()
         if new_char != old_char:
-            changed = update_character(new_char)
+            changed = update_character(new_char, model_id=model_id)
             if changed:
                 await self._apply_presence(new_char)
                 await self._announce_handover(old_char, new_char)
+        elif new_char == "ALL_SLEEP":
+            set_active_model_id(None)
+        elif model_id:
+            # Same character but a different real route (model swap).
+            set_active_model_id(model_id)
+        self._log_current_model(new_char, model_id)
         await self._flush_loading_cache(new_char)
 
     async def _mark_wakeup_loading(self) -> None:
@@ -552,7 +584,9 @@ class VrSuiteBot(discord.Client):
             self._sniff_failures = SNIFFER_FAILURES_TO_SLEEP
         else:
             self._sniff_failures = 0
-        await self._apply_character_transition(new_char)
+        await self._apply_character_transition(
+            new_char, model_id=get_sniffed_model()
+        )
         if new_char == "ALL_SLEEP":
             return WakeupDecision(
                 "unreachable", reason="native model unavailable"
@@ -594,7 +628,8 @@ class VrSuiteBot(discord.Client):
             self._wakeup_loading = False
             self._sniff_failures = 0
             await self._apply_character_transition(
-                decision.character or "ALL_SLEEP"
+                decision.character or "ALL_SLEEP",
+                model_id=decision.model_id,
             )
         elif decision.action in (
             "loading", "wake_requested", "cooldown",
@@ -602,6 +637,12 @@ class VrSuiteBot(discord.Client):
         ):
             self._wakeup_loading = True
             self._sniff_failures = 0
+            # Only a real model matched from /running may stay active while
+            # loading. A default wakeup target is intentionally not active.
+            if decision.action == "loading":
+                set_active_model_id(get_active_model_id())
+            else:
+                set_active_model_id(None)
             logger.info(
                 "llama-swap state: %s (%s)",
                 decision.action, decision.model_id or "-",
@@ -1001,6 +1042,72 @@ class VrSuiteBot(discord.Client):
             except Exception as inner:
                 logger.debug("OOM fallback send failed: %s", inner)
 
+    async def _reply_llm_failure(
+        self, channel, character: str, error: Exception | None,
+    ) -> None:
+        """Send the right failure copy for the real runtime state.
+
+        LOADING_REPLY is reserved for a state machine that is genuinely
+        LOADING (or a connection timeout). A 404 from llama-swap while the
+        model is ready is logged with the requested model, re-sniffed once,
+        and answered with the neutral LLM_ERROR_REPLY instead of pretending
+        the model is still loading.
+        """
+        runtime_state = self._runtime_state()
+        route_error = isinstance(error, LLMModelNotFoundError) or (
+            error is not None and is_model_route_not_found(error)
+        )
+        requested = (
+            getattr(error, "requested_model", None)
+            or get_active_model_id()
+            or "-"
+        )
+        if route_error:
+            logger.error(
+                "LLM chat failed with HTTP 404 (no router for requested "
+                "model): requested model=%s runtime_state=%s — %s",
+                requested, runtime_state, error,
+            )
+            if runtime_state != "LOADING":
+                try:
+                    await self._sniff_once()
+                except Exception as exc:
+                    logger.warning(
+                        "Re-sniff after model route 404 failed: %s", exc
+                    )
+                runtime_state = self._runtime_state()
+            reply = (
+                LOADING_REPLY if runtime_state == "LOADING"
+                else LLM_ERROR_REPLY
+            )
+        elif isinstance(error, LLMTimeoutError):
+            logger.warning(
+                "LLM chat timed out: requested model=%s runtime_state=%s — "
+                "using loading reply",
+                requested, runtime_state,
+            )
+            reply = LOADING_REPLY
+        elif runtime_state == "LOADING":
+            reply = LOADING_REPLY
+        else:
+            if error is None:
+                logger.warning(
+                    "LLM chat returned no answer while runtime_state=%s; "
+                    "using failure reply",
+                    runtime_state,
+                )
+            else:
+                logger.error(
+                    "LLM chat failed while runtime_state=%s "
+                    "(requested model=%s): %s",
+                    runtime_state, requested, error,
+                )
+            reply = LLM_ERROR_REPLY
+        try:
+            await channel.send(reply)
+        except Exception as exc:
+            logger.debug("LLM failure reply send failed: %s", exc)
+
     async def _handle_batch(self, batch: MessageBatch) -> None:
         """Process one merged debounce batch under the single-card scheduler."""
         if not batch:
@@ -1230,21 +1337,30 @@ class VrSuiteBot(discord.Client):
         messages.append({"role": "user", "content": user_content})
 
         oom = False
+        llm_error: Exception | None = None
         async with channel.typing():
             try:
                 llm_resp = await generate_reply(messages)
             except LLMOutOfMemoryError:
                 llm_resp = None
                 oom = True
+            except LLMModelNotFoundError as exc:
+                llm_resp = None
+                llm_error = exc
+            except LLMTimeoutError as exc:
+                llm_resp = None
+                llm_error = exc
+            except Exception as exc:
+                # generate_reply normally swallows ordinary backend errors;
+                # this is a defensive path for custom/monkeypatched callers.
+                llm_resp = None
+                llm_error = exc
         if oom:
             await self._send_oom_reply(channel, character)
             self._gate.note_silent(channel_id, now)
             return
         if llm_resp is None:
-            try:
-                await channel.send(LOADING_REPLY)
-            except Exception as exc:
-                logger.debug("Loading reply failed: %s", exc)
+            await self._reply_llm_failure(channel, character, llm_error)
             self._gate.note_silent(channel_id, now)
             return
 

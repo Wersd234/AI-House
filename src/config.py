@@ -170,6 +170,10 @@ LOADING_REPLY = _env(
     "LOADING_REPLY",
     "少女正在赶回别墅的路上，拖着行李箱挤进房间……请稍等 10 秒。",
 )
+LLM_ERROR_REPLY = _env(
+    "LLM_ERROR_REPLY",
+    "……少女这边暂时没能连上模型，稍后再叫她一次吧。",
+)
 
 # Per-character OOM copy. The scheduler releases the inference lock before
 # this line is sent; the failed turn is discarded.

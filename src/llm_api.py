@@ -28,7 +28,7 @@ from config import (
 )
 from heart_flow import coerce_bool, reaction_intent, split_bubbles
 from preprocess import clean_reaction
-from sniffer import get_sniffed_model
+from sniffer import get_sniffed_model, get_active_model_id
 from utils import now_local
 from vram_scheduler import (
     InferencePreempted, InferencePriority, inference_priority,
@@ -40,9 +40,69 @@ from vram_scheduler import (
 # via kwargs (see generate_reply's model kwarg).
 _llm_client = AsyncOpenAI(base_url=LLM_BASE_URL, api_key=LLM_API_KEY)
 
+# Virtual/legacy aliases must never be sent as the model field. In
+# particular, a stale LLM_MODEL=current (or an explicit "current") cannot
+# override the real model ID discovered from llama-swap /running.
+_VIRTUAL_MODEL_ALIASES = frozenset({"current", "auto", "*", "default"})
+
 
 class LLMOutOfMemoryError(RuntimeError):
     """Raised when the local backend reports VRAM exhaustion."""
+
+
+class LLMModelNotFoundError(RuntimeError):
+    """Raised when llama-swap rejects the requested model route (HTTP 404)."""
+
+    def __init__(self, requested_model: str, message: str = "") -> None:
+        self.requested_model = requested_model
+        detail = f": {message}" if message else ""
+        super().__init__(
+            f"no router for requested model {requested_model!r} (HTTP 404{detail})"
+        )
+
+
+class LLMTimeoutError(RuntimeError):
+    """Raised when the backend connection times out."""
+
+    def __init__(self, requested_model: str, message: str = "") -> None:
+        self.requested_model = requested_model
+        detail = f": {message}" if message else ""
+        super().__init__(
+            f"LLM request timed out for requested model {requested_model!r}{detail}"
+        )
+
+
+def _status_code(exc: BaseException) -> int | None:
+    """Best-effort HTTP status extraction across OpenAI/httpx exceptions."""
+    for attr in ("status_code", "status"):
+        value = getattr(exc, attr, None)
+        if isinstance(value, int):
+            return value
+    response = getattr(exc, "response", None)
+    value = getattr(response, "status_code", None)
+    if isinstance(value, int):
+        return value
+    return None
+
+
+def is_model_route_not_found(exc: BaseException) -> bool:
+    """True for llama-swap's ``404 - no router for requested model``."""
+    message = str(exc).lower()
+    if _status_code(exc) == 404:
+        return True
+    if "no router for requested model" in message:
+        return True
+    return "404" in message and (
+        "no router" in message or "model not found" in message
+    )
+
+
+def is_timeout_error(exc: BaseException) -> bool:
+    """True for connection/read timeouts, including wrapped OpenAI errors."""
+    if isinstance(exc, TimeoutError):
+        return True
+    name = type(exc).__name__.lower()
+    return "timeout" in name or "timed out" in str(exc).lower()
 
 
 def is_oom_error(exc: BaseException) -> bool:
@@ -91,9 +151,40 @@ def _extract_json(text: str) -> dict | None:
 # Thinking-Model Handling (思维链防溢出)
 # ═══════════════════════════════════════════════════════════════════
 
+def _is_routable_model(model_id: str | None) -> bool:
+    cleaned = str(model_id or "").strip()
+    if not cleaned:
+        return False
+    lowered = cleaned.lower()
+    if lowered in _VIRTUAL_MODEL_ALIASES:
+        return False
+    return not (
+        lowered.startswith("current/") or lowered.startswith("current-")
+    )
+
+
 def _resolve_model(model: str | None) -> str:
-    """Explicit arg → sniffer-discovered ID → "default" (SDK needs one)."""
-    return model or get_sniffed_model() or "default"
+    """
+    Resolve the model field for one regular request.
+
+    Resolution order:
+      1. the live real model ID recorded from GET /running (mandatory:
+         stale ``LLM_MODEL``/``"current"``/explicit values must not override
+         it while a model is on duty);
+      2. an explicitly supplied real model ID (direct/native callers/tests);
+      3. the last real ID discovered by the direct sniffer;
+      4. ``"default"`` only when no real ID is known (SDK needs a field).
+
+    ``DEFAULT_WAKEUP_MODEL`` is deliberately not handled here: only the
+    empty-GPU auto-wakeup path may use that configured target.
+    """
+    active = get_active_model_id()
+    if _is_routable_model(active):
+        return active.strip()
+    for candidate in (model, get_sniffed_model()):
+        if _is_routable_model(candidate):
+            return str(candidate).strip()
+    return "default"
 
 
 def _is_thinking_model(model_id: str) -> bool:
@@ -283,7 +374,23 @@ async def _chat_once_impl(
         if body_extra:
             kwargs["extra_body"] = body_extra
 
-        response = await _llm_client.chat.completions.create(**kwargs)
+        try:
+            response = await _llm_client.chat.completions.create(**kwargs)
+        except Exception as exc:
+            if is_model_route_not_found(exc):
+                logger.error(
+                    "LLM chat request rejected: requested model=%s "
+                    "HTTP 404 (no router for requested model) — %s",
+                    resolved, exc,
+                )
+                raise LLMModelNotFoundError(resolved, str(exc)) from exc
+            if is_timeout_error(exc):
+                logger.warning(
+                    "LLM chat request timed out: requested model=%s — %s",
+                    resolved, exc,
+                )
+                raise LLMTimeoutError(resolved, str(exc)) from exc
+            raise
         if not getattr(response, "choices", None) or len(response.choices) == 0:
             return None
         choice = response.choices[0]
@@ -461,20 +568,30 @@ async def generate_reply(
     reports VRAM exhaustion so the caller can send the role-specific OOM
     line.
 
-    model : str | None
+        model : str | None
         Optional explicit model id (see _chat_once). Leave None to use
-        whichever model the backend has loaded.
+        whichever model the backend has loaded. The live ``active_model_id``
+        from ``/running`` always wins when it is known; a virtual alias such
+        as ``"current"`` is ignored.
     """
     try:
         raw = await _chat_once(messages, MAX_REPLY_TOKENS, CHAT_SAMPLING, CHAT_SAMPLING_EXTRA, model)
     except LLMOutOfMemoryError:
         logger.error("LLM API out of memory (VRAM exhausted)")
         raise
+    except LLMModelNotFoundError:
+        # Already logged with the exact requested model by _chat_once_impl.
+        raise
+    except LLMTimeoutError:
+        raise
     except Exception as exc:
         if is_oom_error(exc):
             logger.error("LLM API out of memory (VRAM exhausted): %s", exc)
             raise LLMOutOfMemoryError(str(exc)) from exc
-        logger.error("LLM API error: %s", exc)
+        logger.error(
+            "LLM API error (requested model=%s): %s",
+            _resolve_model(model), exc,
+        )
         return None
 
     if not raw:
@@ -633,6 +750,13 @@ async def generate_villa_schedule(
             )
     except InferencePreempted:
         raise
+    except LLMModelNotFoundError as exc:
+        logger.error(
+            "Villa schedule generation failed: requested model=%s "
+            "HTTP 404 (no router for requested model) — %s",
+            exc.requested_model, exc,
+        )
+        return None
     except Exception as exc:
         logger.error("Villa schedule generation failed: %s", exc)
         return None

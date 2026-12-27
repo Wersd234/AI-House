@@ -25,6 +25,57 @@ from typing import Optional, Callable
 from config import logger, STATE_FILE, CHARACTER_KEYS
 
 
+def _clean_model(model_id: Optional[str]) -> Optional[str]:
+    """Normalise a real model ID; virtual aliases are never persisted."""
+    try:
+        from sniffer import clean_model_id
+        return clean_model_id(model_id)
+    except Exception:
+        cleaned = str(model_id or "").strip()
+        if not cleaned:
+            return None
+        lowered = cleaned.lower()
+        if lowered in {"current", "auto", "*", "default"}:
+            return None
+        if lowered.startswith("current/") or lowered.startswith("current-"):
+            return None
+        return cleaned
+
+
+def _sync_live_model(model_id: Optional[str]) -> None:
+    """Keep sniffer's live active_model_id in step with persisted state."""
+    try:
+        from sniffer import set_active_model_id
+        set_active_model_id(model_id)
+    except Exception:
+        pass
+
+
+def get_active_model_id() -> Optional[str]:
+    """Live active model ID, falling back to the last persisted value."""
+    try:
+        from sniffer import get_active_model_id as live_active
+        live = live_active()
+        if live:
+            return live
+    except Exception:
+        pass
+    value = _load_state().get("active_model_id")
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def set_active_model_id(model_id: Optional[str]) -> None:
+    """Persist and publish the real model ID used for regular LLM calls."""
+    cleaned = _clean_model(model_id)
+    state = _load_state()
+    if state.get("active_model_id") != cleaned:
+        state["active_model_id"] = cleaned
+        _save_state(state)
+    _sync_live_model(cleaned)
+
+
 def _load_state() -> dict:
     """Load the state dict from disk, returning defaults if absent."""
     if os.path.exists(STATE_FILE):
@@ -40,6 +91,7 @@ def _load_state() -> dict:
         "changed_at": None,
         "history": [],
         "dormant": False,
+        "active_model_id": None,
     }
 
 
@@ -70,7 +122,10 @@ def set_dormant_mode(dormant: bool) -> None:
     logger.info("🔒 Dormant mode: %s", bool(dormant))
 
 
-def update_character(new_character: str) -> bool:
+def update_character(
+    new_character: str,
+    model_id: Optional[str] = None,
+) -> bool:
     """
     Set the active character. Returns True if it actually changed
     (i.e. a handover happened), False if it stayed the same.
@@ -82,6 +137,13 @@ def update_character(new_character: str) -> bool:
         return False
 
     state = _load_state()
+    if model_id is not None:
+        cleaned = _clean_model(model_id)
+        state["active_model_id"] = cleaned
+        _sync_live_model(cleaned)
+    elif new_character == "ALL_SLEEP":
+        state["active_model_id"] = None
+        _sync_live_model(None)
     old = state.get("character", "ALL_SLEEP")
     now = datetime.datetime.now().isoformat(timespec="seconds")
 

@@ -67,11 +67,31 @@ def _detect_model_id() -> Optional[str]:
     return None
 
 
+VIRTUAL_MODEL_ALIASES = frozenset({"current", "auto", "*", "default"})
+
+
+def clean_model_id(model_id: Optional[str]) -> Optional[str]:
+    """Return a real, routable model ID; reject virtual/stale aliases."""
+    cleaned = str(model_id or "").strip()
+    if not cleaned:
+        return None
+    lowered = cleaned.lower()
+    if lowered in VIRTUAL_MODEL_ALIASES:
+        return None
+    if lowered.startswith("current/") or lowered.startswith("current-"):
+        return None
+    return cleaned
+
+
 # ── Discovered model ID cache ──────────────────────────────────────
 # The openai SDK *requires* a model field (Ollama validates it too),
 # but we never hard-code one — the sniffer discovers whatever the host
 # actually loaded and every chat/presence/memory call uses that.
 _last_model_id: Optional[str] = None
+# Live active model from GET /running (or the direct /v1/models fallback).
+# This is the authoritative model field for every regular LLM request;
+# DEFAULT_WAKEUP_MODEL is intentionally handled separately by llama_swap.
+_active_model_id: Optional[str] = None
 
 
 def get_sniffed_model() -> Optional[str]:
@@ -79,9 +99,27 @@ def get_sniffed_model() -> Optional[str]:
     return _last_model_id
 
 
+def get_active_model_id() -> Optional[str]:
+    """The real model ID currently routed by llama-swap, if known."""
+    return _active_model_id
+
+
+def set_active_model_id(model_id: Optional[str]) -> None:
+    """Record the live model ID matched from /running (never an alias)."""
+    global _active_model_id, _last_model_id
+    cleaned = clean_model_id(model_id)
+    _active_model_id = cleaned
+    _last_model_id = cleaned
+
+
 def set_sniffed_model(model_id: Optional[str]) -> None:
-    global _last_model_id
-    _last_model_id = model_id
+    global _last_model_id, _active_model_id
+    cleaned = clean_model_id(model_id)
+    _last_model_id = cleaned
+    # A virtual alias (for example "current") must never become the model
+    # used by a regular chat call. A real discovered ID is also the live
+    # active ID until /running reports a different one.
+    _active_model_id = cleaned
 
 
 def sniff_character() -> str:

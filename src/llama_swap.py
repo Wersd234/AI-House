@@ -26,6 +26,7 @@ from config import (
     LLM_BASE_URL, LLM_API_KEY, SNIFFER_TIMEOUT_SEC,
     WAKEUP_COOLDOWN_SEC, WAKEUP_MAX_FAILURES,
 )
+from sniffer import set_active_model_id
 
 logger = logging.getLogger("vrsuite.llama_swap")
 
@@ -139,7 +140,12 @@ def parse_running_payload(payload: Any) -> tuple[RunningModel, ...]:
             continue
         if model_id:
             models.append(RunningModel(model_id, state))
-    return tuple(models)
+    models_tuple = tuple(models)
+    # Parse is the entry point for GET /running payloads, so record the
+    # matched real model immediately (classify_running also records it on
+    # every controller probe).
+    classify_running(models_tuple)
+    return models_tuple
 
 
 def filter_targets(
@@ -163,10 +169,18 @@ def classify_running(
     targets = filter_targets(models)
     for model in targets:
         if model.state == "ready":
+            # Persist the real route name (not the character enum, not
+            # "current"/LLM_MODEL) so every later LLM call binds to it.
+            set_active_model_id(model.id)
             return _character_for_model(model.id), model.id
     for model in targets:
         if model.state in STARTING_STATES:
+            # The target is real and known while it loads; chat itself is
+            # blocked by the LOADING runtime state, but keeping this ID is
+            # useful for logs/the next ready probe.
+            set_active_model_id(model.id)
             return "LOADING", model.id
+    set_active_model_id(None)
     return None, None
 
 
@@ -192,6 +206,7 @@ async def probe_running(
                     try:
                         payload = response.json()
                     except (ValueError, TypeError) as exc:
+                        set_active_model_id(None)
                         return RunningProbe(
                             "unreachable", error=f"invalid /running JSON: {exc}"
                         )
@@ -200,14 +215,18 @@ async def probe_running(
                     )
                 if response.status_code == 404:
                     continue
+                set_active_model_id(None)
                 return RunningProbe(
                     "unreachable",
                     error=f"GET /running returned HTTP {response.status_code}",
                 )
     except (httpx.ConnectError, httpx.TimeoutException, httpx.HTTPError) as exc:
+        set_active_model_id(None)
         return RunningProbe("unreachable", error=str(exc))
     except Exception as exc:
+        set_active_model_id(None)
         return RunningProbe("unreachable", error=str(exc))
+    set_active_model_id(None)
     return RunningProbe("not_found")
 
 
@@ -278,7 +297,14 @@ async def wakeup_model(
                 json=payload,
                 headers=_headers(api_key),
             )
-        return 200 <= response.status_code < 300
+        if not (200 <= response.status_code < 300):
+            body = getattr(response, "text", "") or ""
+            logger.warning(
+                "Auto-wakeup POST failed: requested model=%s HTTP %s %s",
+                model_id, response.status_code, body[:300],
+            )
+            return False
+        return True
     except (httpx.ConnectError, httpx.TimeoutException, httpx.HTTPError) as exc:
         logger.debug("Auto-wakeup request failed (%s): %s", model_id, exc)
         return False
@@ -391,15 +417,18 @@ class AutoWakeupController:
                 self._pending_wake = False
                 self._failures = 0
                 self._cancel_wake_task_locked()
+                set_active_model_id(None)
                 return WakeupDecision("dormant")
 
             if probe.status == "unreachable":
                 self._pending_wake = False
                 self._cancel_wake_task_locked()
+                set_active_model_id(None)
                 return WakeupDecision("unreachable", reason=probe.error)
             if probe.status == "not_found":
                 self._pending_wake = False
                 self._cancel_wake_task_locked()
+                set_active_model_id(None)
                 return WakeupDecision("not_found")
             if probe.status != "ok":
                 return WakeupDecision("unreachable", reason="unknown probe status")
