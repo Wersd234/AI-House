@@ -68,17 +68,17 @@ def test_persona_memory_isolation_and_expression_filter(tmp_path):
             "g1", "deepseek", "guild", "guild", "小鲸鱼只记得泳池"
         )
         await db.upsert_persona_memory(
-            "g1", "glm", "guild", "guild", "清言只记得冰美式"
+            "g1", "glm", "guild", "guild", "小狐狸只记得冰美式"
         )
 
         qwen = await db.get_persona_memory("g1", "qwen", "guild", "guild")
         whale = await db.get_persona_memory("g1", "deepseek", "guild", "guild")
-        qingyan = await db.get_persona_memory("g1", "glm", "guild", "guild")
+        fox = await db.get_persona_memory("g1", "glm", "guild", "guild")
         assert qwen["content"] == "千问只记得折扇"
         assert whale["content"] == "小鲸鱼只记得泳池"
-        assert qingyan["content"] == "清言只记得冰美式"
+        assert fox["content"] == "小狐狸只记得冰美式"
 
-        # 小鲸鱼 / 清言 must never learn Qwen's exclusive voice.
+        # 小鲸鱼 / 小狐狸 must never learn Qwen's exclusive voice.
         assert await db.upsert_persona_expression(
             "g1", "deepseek", "本小姐今天不想干活"
         ) is False

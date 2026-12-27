@@ -98,7 +98,7 @@ HOST_USER_IDS = [
 # Model ID keyword → active character key. First match wins.
 # "qwen"     → 千问大小姐 (QWEN)
 # "deepseek" → 小鲸鱼 (DEEPSEEK)
-# "glm"      → 清言 (GLM)
+# "glm"      → 小狐狸 (GLM)
 # anything else / unreachable → ALL_SLEEP (全员休眠)
 MODEL_KW_QWEN = _env("MODEL_KW_QWEN", "qwen").lower()
 MODEL_KW_DEEPSEEK = _env("MODEL_KW_DEEPSEEK", "deepseek").lower()
@@ -122,7 +122,7 @@ CHARACTER_KEYS = ("QWEN", "DEEPSEEK", "GLM", "ALL_SLEEP")
 PRESENCE_BY_CHARACTER = {
     "QWEN": _env("PRESENCE_QWEN", "<占位：如「在花园露台享用下午茶」>"),
     "DEEPSEEK": _env("PRESENCE_DEEPSEEK", "<占位：如「在别墅后院泳池里吐泡泡」>"),
-    "GLM": _env("PRESENCE_GLM", "在阁楼喝冰美式改脚本"),
+    "GLM": _env("PRESENCE_GLM", "小狐狸在阁楼喝冰美式改脚本"),
     "ALL_SLEEP": _env("PRESENCE_SLEEP", "<占位：如「别墅打烊，少女们都回房睡了」>"),
 }
 
@@ -154,7 +154,7 @@ WEBHOOK_IDENTITY = {
         "avatar_url": _env("WEBHOOK_AVATAR_DEEPSEEK", "resource/deepseek.png"),
     },
     "GLM": {
-        "name": _env("WEBHOOK_NAME_GLM", "清言"),
+        "name": _env("WEBHOOK_NAME_GLM", "小狐狸"),
         "avatar_url": _env("WEBHOOK_AVATAR_GLM", "resource/glm.png"),
     },
 }
@@ -164,7 +164,7 @@ WEBHOOK_IDENTITY = {
 # loading. Placeholder strings — final copy can be overridden via env.
 SLEEP_REPLY = _env(
     "SLEEP_REPLY",
-    "别墅的灯熄灭了，大门反锁了。千问大小姐、小鲸鱼和清言都回房睡下了，请等待房东（宿主）回来。",
+    "别墅的灯熄灭了，大门反锁了。千问大小姐、小鲸鱼和小狐狸都回房睡下了，请等待房东（宿主）回来。",
 )
 LOADING_REPLY = _env(
     "LOADING_REPLY",
@@ -188,7 +188,7 @@ OOM_REPLY_BY_CHARACTER = {
     ),
     "GLM": _env(
         "OOM_REPLY_GLM",
-        "显存溢出了，这需求太离谱，先把进程 kill 掉喘口气……",
+        "小狐狸的显存溢出了，这需求太离谱，先把进程 kill 掉喘口气……",
     ),
 }
 
@@ -316,12 +316,12 @@ TIMEZONE = _tz_env or _legacy_tz_env or "Australia/Sydney"
 ROLE_NAME_KEYWORDS = {
     "QWEN": ("千问", "大小姐", "qwen"),
     "DEEPSEEK": ("肥鱼", "大鱼", "deepseek", "鲸鱼"),
-    "GLM": ("清言", "智谱", "glm", "胖鱼"),
+    "GLM": ("小狐狸", "小狐娘", "旮旯嘛", "智谱", "glm", "狐狸", "胖鱼"),
 }
 ROLE_TABOO_KEYWORDS = {
     "QWEN": ("食堂阿姨", "绿背心猫耳学生妹", "小酒窝"),
     "DEEPSEEK": ("大肥鱼", "蓝色大肥鱼", "肥鱼"),
-    "GLM": ("不靠谱", "人工智障"),
+    "GLM": ("不靠谱", "人工智障", "心机涨价狐"),
 }
 # Backward-compatible flat list for callers that only need any name call.
 NAME_TRIGGER_KEYWORDS = [
@@ -379,7 +379,7 @@ CHARACTER_KEY_BY_PERSONA = {
 PERSONA_DISPLAY_NAMES = {
     "qwen": "千问大小姐",
     "deepseek": "小鲸鱼",
-    "glm": "清言",
+    "glm": "小狐狸",
 }
 # Idle dreaming: only channels quiet for this long are consolidated.
 IDLE_DREAM_SEC = int(_env("IDLE_DREAM_SEC", "600"))

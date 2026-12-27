@@ -708,7 +708,7 @@ async def generate_villa_schedule(
             '{"start": "00:00", "end": "03:00", '
             '"qwen": "千问此刻在忙的事", '
             '"deepseek": "小鲸鱼此刻在忙的事", '
-            '"glm": "清言此刻在忙的事"}, '
+            '"glm": "小狐狸此刻在忙的事"}, '
             "... 共 8 段，每段 3 小时，覆盖 00:00~24:00 ...]}\n"
             "要求：每段三个人物都有非空活动；三人活动不同；"
             "活动是别墅内的日常作息/摸鱼/改脚本/泡泳池/喝茶等，"
@@ -722,7 +722,7 @@ async def generate_villa_schedule(
             '{"start": "00:00", "end": "03:00", '
             '"qwen": "what Miss Qwen is doing", '
             '"deepseek": "what Little Whale is doing", '
-            '"glm": "what Qingyan is doing"}, '
+            '"glm": "what Little Fox is doing"}, '
             "... 8 slots of 3 hours covering 00:00~24:00 ...]}\n"
             "Requirements: every slot has all three non-empty activities; "
             "the activities differ between personas; keep them short and "

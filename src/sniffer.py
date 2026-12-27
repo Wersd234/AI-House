@@ -12,7 +12,7 @@ Probe logic
 2. Inspect the first model ID returned:
     - contains "deepseek" → DEEPSEEK (小鲸鱼)
     - contains "qwen"     → QWEN (千问大小姐)
-    - contains "glm"      → GLM (清言)
+    - contains "glm"      → GLM (小狐狸)
     - otherwise            → ALL_SLEEP (unknown / not mapped)
 3. Connection-refused or timeout → ALL_SLEEP (全员断电休眠).
 

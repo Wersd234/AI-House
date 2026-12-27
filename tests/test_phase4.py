@@ -103,6 +103,8 @@ def test_dynamic_loader_reads_current_file(monkeypatch, tmp_path):
 
 def test_glm_role_card_and_reaction_are_fox_themed():
     assert "黑白阔耳狐" in config.SYSTEM_PROMPTS["GLM"]["zh"]
+    assert "小狐狸" in config.SYSTEM_PROMPTS["GLM"]["zh"]
+    assert "小狐娘" in config.SYSTEM_PROMPTS["GLM"]["zh"]
     assert config.REACTION_EMOJI_BY_CHARACTER["GLM"] == ("🦊", "☕")
     assert preprocess.resolve_role_reaction("GLM", "poke") == "🦊"
     assert preprocess.resolve_role_reaction("GLM", "☕") == "☕"

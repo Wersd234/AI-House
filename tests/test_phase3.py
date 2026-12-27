@@ -47,7 +47,7 @@ def test_schedule_note_injects_own_and_roommates():
     assert "你此刻" in note
     assert "在花园露台喝茶" in note
     assert "小鲸鱼" in note
-    assert "清言" in note
+    assert "小狐狸" in note
 
 
 def test_normalize_rejects_gap_and_missing_persona():

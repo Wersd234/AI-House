@@ -72,15 +72,26 @@ def test_state_machine_accepts_glm(tmp_path, monkeypatch):
 def test_glm_role_prompts_and_config():
     zh_card = config.SYSTEM_PROMPTS["GLM"]["zh"]
     en_card = config.SYSTEM_PROMPTS["GLM"]["en"]
-    assert zh_card.strip() and "清言" in zh_card
-    assert en_card.strip() and "Qingyan" in en_card
+    assert zh_card.strip() and "小狐狸" in zh_card
+    assert "小狐娘" in zh_card
+    assert "心机涨价狐" in zh_card
+    assert "清言" not in zh_card
+    assert en_card.strip() and "Little Fox" in en_card
     for card in (zh_card, en_card):
         assert '"should_reply"' in card
         assert '"bubbles"' in card
         assert '"quote_msg_id"' in card
         assert '"reaction_emoji"' in card
         assert '"desc"' in card
-    assert config.WEBHOOK_IDENTITY["GLM"]["name"] == "清言"
+    assert config.WEBHOOK_IDENTITY["GLM"]["name"] == "小狐狸"
+    assert config.PERSONA_DISPLAY_NAMES["glm"] == "小狐狸"
+    assert "小狐狸" in config.ROLE_NAME_KEYWORDS["GLM"]
+    assert "旮旯嘛" in config.ROLE_NAME_KEYWORDS["GLM"]
+    assert "清言" not in config.ROLE_NAME_KEYWORDS["GLM"]
+    assert "心机涨价狐" in config.ROLE_TABOO_KEYWORDS["GLM"]
+    assert "小狐狸" in config.SLEEP_REPLY
+    assert "小狐狸" in config.OOM_REPLY_BY_CHARACTER["GLM"]
+    assert "小狐狸" in config.PRESENCE_BY_CHARACTER["GLM"]
     assert config.WEBHOOK_IDENTITY["GLM"]["avatar_url"].endswith("glm.png")
     assert config.PRESENCE_BY_CHARACTER["GLM"]
     assert config.VISION_CAPABILITY["GLM"] is False
@@ -99,7 +110,7 @@ def test_glm_reaction_resolution():
 
 def test_triggers_include_glm_name_and_taboo():
     info = heart_flow.detect_triggers(
-        "清言又不靠谱",
+        "小狐狸又不靠谱",
         character="GLM",
         role_names=config.ROLE_NAME_KEYWORDS,
         role_taboos=config.ROLE_TABOO_KEYWORDS,
@@ -108,6 +119,15 @@ def test_triggers_include_glm_name_and_taboo():
     assert info.taboo_hit
     assert info.taboo_role == "GLM"
     assert info.strong
+
+    alias_info = heart_flow.detect_triggers(
+        "旮旯嘛这需求靠谱吗",
+        character="GLM",
+        role_names=config.ROLE_NAME_KEYWORDS,
+        role_taboos=config.ROLE_TABOO_KEYWORDS,
+    )
+    assert alias_info.is_name_call
+    assert alias_info.strong
 
 
 def test_priority_contextvar():

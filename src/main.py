@@ -2,7 +2,7 @@
 VRAM Suite (显卡单间) — Discord Bot Entry Point.
 
 A "shared-room" AI girl Discord bot. Three girls (千问大小姐 / 小鲸鱼 /
-清言) share a single VRAM bed and take shifts. The bot does NOT let users
+小狐狸) share a single VRAM bed and take shifts. The bot does NOT let users
 switch characters — it sniffs which model the host loaded and swaps
 the on-duty girl automatically.
 
@@ -801,9 +801,9 @@ class VrSuiteBot(discord.Client):
                 try:
                     lang = get_server_language(gid)
                     note = (
-                        "🔌 别墅的灯熄灭了，大门反锁。千问大小姐、小鲸鱼和清言都回房睡下了。"
+                        "🔌 别墅的灯熄灭了，大门反锁。千问大小姐、小鲸鱼和小狐狸都回房睡下了。"
                         if lang == "zh" else
-                        "🔌 Power cut — the villa is locked up. Miss Qwen, Little Whale and Qingyan are all asleep."
+                        "🔌 Power cut — the villa is locked up. Miss Qwen, Little Whale and Little Fox are all asleep."
                     )
                     await ch.send(note)
                     logger.info("📡 Power-off announce → guild %s", gid)
